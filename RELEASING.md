@@ -42,7 +42,7 @@ The first proposed version is `0.1.0`. A repository rename does not publish a pr
 
 ## Build and publish
 
-- PRs and pushes to main build an unsigned `0.0.0` test bundle. To rehearse a
+- PRs and pushes to main build an unsigned `0.0.1` test bundle. To rehearse a
   specific version, dispatch **Release Terraform Provider** on main, enter a version
   without `v` and leave **publish** unchecked. Inspect the run artifact.
 - For publication, use the same dispatch with **publish** checked, or push an

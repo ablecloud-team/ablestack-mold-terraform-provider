@@ -17,6 +17,10 @@
 # under the License.
 
 set -eu
+if [[ ${1:-} == 0.0.0 ]]; then
+  echo "Terraform cannot select provider version 0.0.0" >&2
+  exit 1
+fi
 number='(0|[1-9][0-9]*)'
 if ! [[ ${1:-} =~ ^$number\.$number\.$number(-(alpha|beta|rc)\.$number)?$ ]]; then
   echo "Expected X.Y.Z or X.Y.Z-rc.N (also alpha and beta)" >&2
