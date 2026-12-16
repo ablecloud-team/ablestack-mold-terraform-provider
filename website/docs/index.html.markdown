@@ -1,40 +1,38 @@
 ---
-layout: "cloudstack"
-page_title: "Provider: CloudStack"
-sidebar_current: "docs-cloudstack-index"
+page_title: "ABLESTACK Provider"
 description: |-
-  The CloudStack provider is used to interact with the many resources supported by CloudStack. The provider needs to be configured with a URL pointing to a running CloudStack API and the proper credentials before it can be used.
+  Manage ABLESTACK Mold infrastructure using signed API calls.
 ---
 
-# CloudStack Provider
+# ABLESTACK Provider
 
-The CloudStack provider is used to interact with the many resources
-supported by CloudStack. The provider needs to be configured with a
-URL pointing to a running CloudStack API and the proper credentials
-before it can be used.
+Use the local name `cloudstack` for the existing resource and data source names.
+Supply `CLOUDSTACK_API_URL` (including `/client/api`), `CLOUDSTACK_API_KEY`
+and `CLOUDSTACK_SECRET_KEY` at runtime. Mold uses HMAC-SHA256 and expiring
+signatures. Synchronize the client and server clocks.
 
-In order to provide the required configuration options you can either
-supply values for the `api_url`, `api_key` and `secret_key` fields, or
-for the `config` and `profile` fields. A combination of both is not
-allowed and will not work.
-
-Use the navigation to the left to read about the available resources.
-
-## Example Usage
+## Example usage
 
 ```hcl
-# Configure the CloudStack Provider
-provider "cloudstack" {
-  api_url    = "${var.cloudstack_api_url}"
-  api_key    = "${var.cloudstack_api_key}"
-  secret_key = "${var.cloudstack_secret_key}"
+terraform {
+  required_providers {
+    cloudstack = {
+      source  = "ablecloud-team/ablestack"
+      version = "~> 0.1.0"
+    }
+  }
 }
+provider "cloudstack" {}
 
-# Create a web server
-resource "cloudstack_instance" "web" {
-  # ...
+data "cloudstack_zone" "target" {
+  filter {
+    name  = "name"
+    value = "^Zone$"
+  }
 }
 ```
+
+Use either API credentials or a CloudMonkey profile. Do not combine both.
 
 ## Argument Reference
 

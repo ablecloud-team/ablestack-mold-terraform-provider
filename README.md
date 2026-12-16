@@ -1,10 +1,31 @@
-# ABLESTACK Mold Terraform Provider
+# Terraform Provider for ABLESTACK Mold
 
 This fork integrates [Apache CloudStack Terraform Provider](https://github.com/apache/cloudstack-terraform-provider)
 with the [Mold Go SDK](https://github.com/ablecloud-team/ablestack-mold-go).
 Both Terraform provider implementations use the same Mold client. It signs API
 requests using HMAC-SHA256, signature version 3 and a 15-minute expiry.
 Keep client and server clocks synchronized. Use HTTPS for API traffic.
+
+## Registry installation
+
+After initial publication, use the following configuration with Terraform.
+Keep the local name `cloudstack` so existing `cloudstack_*` resources resolve
+to this provider. For a development build, use the local instructions below.
+
+```hcl
+terraform {
+  required_providers {
+    cloudstack = {
+      source  = "ablecloud-team/ablestack"
+      version = "~> 0.1.0"
+    }
+  }
+}
+provider "cloudstack" {}
+```
+
+See [Release and Registry operations](RELEASING.md) for version selection,
+GPG verification, offline mirrors and migration of existing state.
 
 ## Build and test
 
@@ -26,9 +47,9 @@ Use a new empty directory for the Terraform configuration. The example below
 uses Linux amd64 and Terraform 1.12.2. The version 0.0.1 is a local label.
 
 ```sh
-mkdir -p plugins/local/ablecloud/cloudstack/0.0.1/linux_amd64
-cp "${GOBIN:-$(go env GOPATH)/bin}/terraform-provider-cloudstack" \
-  plugins/local/ablecloud/cloudstack/0.0.1/linux_amd64/terraform-provider-cloudstack_v0.0.1
+mkdir -p plugins/registry.terraform.io/ablecloud-team/ablestack/0.0.1/linux_amd64
+cp "${GOBIN:-$(go env GOPATH)/bin}/terraform-provider-ablestack" \
+  plugins/registry.terraform.io/ablecloud-team/ablestack/0.0.1/linux_amd64/terraform-provider-ablestack_v0.0.1
 ```
 
 Save as `main.tf`:
@@ -37,7 +58,7 @@ Save as `main.tf`:
 terraform {
   required_providers {
     cloudstack = {
-      source  = "local/ablecloud/cloudstack"
+      source  = "ablecloud-team/ablestack"
       version = "0.0.1"
     }
   }

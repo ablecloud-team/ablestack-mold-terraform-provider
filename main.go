@@ -28,9 +28,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6/tf6server"
 	"github.com/hashicorp/terraform-plugin-mux/tf6muxserver"
 
+	"github.com/ablecloud-team/terraform-provider-ablestack/cloudstack"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-mux/tf5to6server"
-	"github.com/terraform-providers/terraform-provider-cloudstack/cloudstack"
 )
 
 func main() {
@@ -70,7 +70,7 @@ func main() {
 	}
 
 	err = tf6server.Serve(
-		"registry.terraform.io/cloudstack/cloudstack",
+		"registry.terraform.io/ablecloud-team/ablestack",
 		muxServer.ProviderServer,
 		serveOpts...,
 	)

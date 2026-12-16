@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-module github.com/terraform-providers/terraform-provider-cloudstack
+module github.com/ablecloud-team/terraform-provider-ablestack
 
 require (
 	github.com/ablecloud-team/ablestack-mold-go/v2 v2.19.2-mold.1
