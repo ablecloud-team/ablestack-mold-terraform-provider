@@ -23,12 +23,14 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
 
-	"github.com/apache/cloudstack-go/v2/cloudstack"
-	"github.com/hashicorp/terraform/helper/schema"
+	"github.com/ablecloud-team/ablestack-mold-go/v2/cloudstack"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 )
 
 func resourceCloudStackInstance() *schema.Resource {
@@ -57,6 +59,20 @@ func resourceCloudStackInstance() *schema.Resource {
 			"service_offering": {
 				Type:     schema.TypeString,
 				Required: true,
+			},
+
+			"disk_offering": {
+				Type:     schema.TypeString,
+				Optional: true,
+				Computed: true,
+				ForceNew: true,
+			},
+
+			"override_disk_offering": {
+				Type:     schema.TypeString,
+				Optional: true,
+				Computed: true,
+				ForceNew: true,
 			},
 
 			"network_id": {
@@ -139,9 +155,41 @@ func resourceCloudStackInstance() *schema.Resource {
 				ForceNew: true,
 			},
 
-			"keypair": {
+			"keypair": &schema.Schema{
+				Type:          schema.TypeString,
+				Optional:      true,
+				ConflictsWith: []string{"keypairs"},
+			},
+
+			"keypairs": {
+				Type:          schema.TypeList,
+				Optional:      true,
+				Elem:          &schema.Schema{Type: schema.TypeString},
+				ConflictsWith: []string{"keypair"},
+			},
+
+			"host_id": {
 				Type:     schema.TypeString,
 				Optional: true,
+			},
+
+			"cluster_id": {
+				Type:     schema.TypeString,
+				Optional: true,
+			},
+
+			"uefi": {
+				Type:     schema.TypeBool,
+				Optional: true,
+				Default:  false,
+			},
+
+			"boot_mode": {
+				Type:         schema.TypeString,
+				Optional:     true,
+				ValidateFunc: validation.StringInSlice([]string{"Secure", "Legacy"}, true),
+				ForceNew:     true,
+				Description:  "The boot mode of the instance. Can only be specified when uefi is true. Valid options are 'Legacy' and 'Secure'.",
 			},
 
 			"start_vm": {
@@ -165,7 +213,28 @@ func resourceCloudStackInstance() *schema.Resource {
 				},
 			},
 
+			"userdata_id": {
+				Type:     schema.TypeString,
+				Optional: true,
+			},
+
+			"userdata_details": {
+				Type:     schema.TypeMap,
+				Optional: true,
+				Elem:     &schema.Schema{Type: schema.TypeString},
+			},
+
 			"details": {
+				Type:     schema.TypeMap,
+				Optional: true,
+			},
+
+			"properties": {
+				Type:     schema.TypeMap,
+				Optional: true,
+			},
+
+			"nicnetworklist": {
 				Type:     schema.TypeMap,
 				Optional: true,
 			},
@@ -176,22 +245,34 @@ func resourceCloudStackInstance() *schema.Resource {
 				Default:  false,
 			},
 
+			"pod_id": {
+				Type:     schema.TypeString,
+				Optional: true,
+			},
+
+			"delete_protection": {
+				Type:     schema.TypeBool,
+				Optional: true,
+				Computed: true,
+			},
+
 			"tags": tagsSchema(),
 		},
 	}
 }
 
 func resourceCloudStackInstanceCreate(d *schema.ResourceData, meta interface{}) error {
+
 	cs := meta.(*cloudstack.CloudStackClient)
 
-	// Retrieve the service_offering ID
-	serviceofferingid, e := retrieveID(cs, "service_offering", d.Get("service_offering").(string))
+	// Retrieve the zone ID first (needed for service_offering lookup)
+	zoneid, e := retrieveID(cs, "zone", d.Get("zone").(string))
 	if e != nil {
 		return e.Error()
 	}
 
-	// Retrieve the zone ID
-	zoneid, e := retrieveID(cs, "zone", d.Get("zone").(string))
+	// Retrieve the service_offering ID (filtered by zone)
+	serviceofferingid, e := retrieveServiceOfferingID(cs, zoneid, d.Get("service_offering").(string))
 	if e != nil {
 		return e.Error()
 	}
@@ -208,6 +289,10 @@ func resourceCloudStackInstanceCreate(d *schema.ResourceData, meta interface{}) 
 		return e.Error()
 	}
 
+	if bootMode, hasBoot := d.GetOk("boot_mode"); hasBoot && !d.Get("uefi").(bool) {
+		return fmt.Errorf("boot_mode can only be specified when uefi is true, got boot_mode=%s with uefi=false", bootMode.(string))
+	}
+
 	// Create a new parameter struct
 	p := cs.VirtualMachine.NewDeployVirtualMachineParams(serviceofferingid, templateid, zone.Id)
 	p.SetStartvm(d.Get("start_vm").(bool))
@@ -218,6 +303,27 @@ func resourceCloudStackInstanceCreate(d *schema.ResourceData, meta interface{}) 
 		}
 		p.SetDetails(vmDetails)
 	}
+
+	// Set VM Properties
+	vmProperties := make(map[string]string)
+	if properties, ok := d.GetOk("properties"); ok {
+		for k, v := range properties.(map[string]interface{}) {
+			vmProperties[k] = v.(string)
+		}
+		p.SetProperties(vmProperties)
+	}
+
+	// SetNicNetworkList
+	if nicnetworklist, ok := d.GetOk("nicnetworklist"); ok {
+		nicNetworkDetails := []map[string]string{
+			{
+				"nic":     nicnetworklist.(map[string]interface{})["nic"].(string),
+				"network": nicnetworklist.(map[string]interface{})["network"].(string),
+			},
+		}
+		p.SetNicnetworklist(nicNetworkDetails)
+	}
+
 	// Set the name
 	name, hasName := d.GetOk("name")
 	if hasName {
@@ -236,9 +342,48 @@ func resourceCloudStackInstanceCreate(d *schema.ResourceData, meta interface{}) 
 		p.SetRootdisksize(int64(rootdisksize.(int)))
 	}
 
+	if diskoffering, ok := d.GetOk("disk_offering"); ok {
+		// Retrieve the disk_offering ID
+		diskofferingid, e := retrieveID(cs, "disk_offering", diskoffering.(string))
+		if e != nil {
+			return e.Error()
+		}
+		p.SetDiskofferingid(diskofferingid)
+	}
+
+	if override_disk_offering, ok := d.GetOk("override_disk_offering"); ok {
+		// Retrieve the override_disk_offering ID
+		override_disk_offeringid, e := retrieveID(cs, "disk_offering", override_disk_offering.(string))
+		if e != nil {
+			return e.Error()
+		}
+		p.SetOverridediskofferingid(override_disk_offeringid)
+	}
+
+	if d.Get("uefi").(bool) {
+		p.SetBoottype("UEFI")
+		if bootmode, ok := d.GetOk("boot_mode"); ok {
+			p.SetBootmode(bootmode.(string))
+		} else {
+			p.SetBootmode("Legacy")
+		}
+	}
+
 	if zone.Networktype == "Advanced" {
 		// Set the default network ID
-		p.SetNetworkids([]string{d.Get("network_id").(string)})
+		networkID := d.Get("network_id").(string)
+		p.SetNetworkids([]string{networkID})
+
+		// If no project is explicitly set, try to inherit it from the network
+		if _, ok := d.GetOk("project"); !ok && networkID != "" {
+			// Get the network to retrieve its project
+			// Use projectid=-1 to search across all projects
+			network, count, err := cs.Network.GetNetworkByID(networkID, cloudstack.WithProject("-1"))
+			if err == nil && count > 0 && network.Projectid != "" {
+				log.Printf("[DEBUG] Inheriting project %s from network %s", network.Projectid, networkID)
+				p.SetProjectid(network.Projectid)
+			}
+		}
 	}
 
 	// If there is a ipaddres supplied, add it to the parameter struct
@@ -288,6 +433,7 @@ func resourceCloudStackInstanceCreate(d *schema.ResourceData, meta interface{}) 
 	}
 
 	// If there is a project supplied, we retrieve and set the project id
+	// This will override the inherited project from network if explicitly set
 	if err := setProjectid(p, cs, d); err != nil {
 		return err
 	}
@@ -297,21 +443,71 @@ func resourceCloudStackInstanceCreate(d *schema.ResourceData, meta interface{}) 
 		p.SetKeypair(keypair.(string))
 	}
 
+	if keypairs, ok := d.GetOk("keypairs"); ok {
+		var keypairStrings []string
+		for _, kp := range keypairs.([]interface{}) {
+			keypairStrings = append(keypairStrings, fmt.Sprintf("%v", kp))
+		}
+		p.SetKeypairs(keypairStrings)
+	}
+
+	// If a host_id is supplied, add it to the parameter struct
+
+	if hostid, ok := d.GetOk("host_id"); ok {
+		p.SetHostid(hostid.(string))
+	}
+
+	// If a pod_id is supplied, add it to the parameter struct
+
+	if podid, ok := d.GetOk("pod_id"); ok {
+		p.SetPodid(podid.(string))
+	}
+
+	// If a cluster_id is supplied, add it to the parameter struct
+
+	if clusterid, ok := d.GetOk("cluster_id"); ok {
+		p.SetClusterid(clusterid.(string))
+	}
+
 	if userData, ok := d.GetOk("user_data"); ok {
-		ud, err := getUserData(userData.(string), cs.HTTPGETOnly)
+		ud, err := getUserData(userData.(string))
 		if err != nil {
 			return err
 		}
 		p.SetUserdata(ud)
 	}
 
+	if userdataID, ok := d.GetOk("userdata_id"); ok {
+		p.SetUserdataid(userdataID.(string))
+	}
+
+	if userdataDetails, ok := d.GetOk("userdata_details"); ok {
+		ud := make(map[string]string)
+		for k, v := range userdataDetails.(map[string]interface{}) {
+			ud[k] = v.(string)
+		}
+		p.SetUserdatadetails(ud)
+	}
+
 	// Create the new instance
 	r, err := cs.VirtualMachine.DeployVirtualMachine(p)
 	if err != nil {
-		return fmt.Errorf("Error creating the new instance %s: %s", name, err)
+		return instanceDeploymentError(d.Get("name").(string), err)
 	}
 
 	d.SetId(r.Id)
+
+	// Set delete protection using UpdateVirtualMachine
+	if v, ok := d.GetOk("delete_protection"); ok {
+		p := cs.VirtualMachine.NewUpdateVirtualMachineParams(d.Id())
+		p.SetDeleteprotection(v.(bool))
+
+		_, err := cs.VirtualMachine.UpdateVirtualMachine(p)
+		if err != nil {
+			return fmt.Errorf(
+				"Error updating the delete protection for instance %s: %s", name, err)
+		}
+	}
 
 	// Set tags if necessary
 	if err = setTags(cs, d, "userVm"); err != nil {
@@ -327,14 +523,39 @@ func resourceCloudStackInstanceCreate(d *schema.ResourceData, meta interface{}) 
 	return resourceCloudStackInstanceRead(d, meta)
 }
 
+// The async SDK returns failed non-text job results as a JSON string.
+// A failed start can leave a VM behind without an ID in Terraform state.
+func instanceDeploymentError(name string, err error) error {
+	const prefix = "Undefined error: "
+	if payload, ok := strings.CutPrefix(err.Error(), prefix); ok {
+		var failure cloudstack.CSError
+		if json.Unmarshal([]byte(payload), &failure) == nil && failure.ErrorCode != 0 && failure.ErrorText != "" {
+			return fmt.Errorf("Error creating the new instance %s: Mold API error %d: %s. Check for a partially created VM in Mold before retrying", name, failure.ErrorCode, failure.ErrorText)
+		}
+	}
+	return fmt.Errorf("Error creating the new instance %s: %w", name, err)
+}
+
 func resourceCloudStackInstanceRead(d *schema.ResourceData, meta interface{}) error {
 	cs := meta.(*cloudstack.CloudStackClient)
 
 	// Get the virtual machine details
+	// First try with the project from state (if any)
+	project := d.Get("project").(string)
 	vm, count, err := cs.VirtualMachine.GetVirtualMachineByID(
 		d.Id(),
-		cloudstack.WithProject(d.Get("project").(string)),
+		cloudstack.WithProject(project),
 	)
+
+	// If not found and no explicit project was set, try with projectid=-1
+	// This handles the case where the project was inherited from network
+	if count == 0 && project == "" {
+		vm, count, err = cs.VirtualMachine.GetVirtualMachineByID(
+			d.Id(),
+			cloudstack.WithProject("-1"),
+		)
+	}
+
 	if err != nil {
 		if count == 0 {
 			log.Printf("[DEBUG] Instance %s does no longer exist", d.Get("name").(string))
@@ -349,8 +570,9 @@ func resourceCloudStackInstanceRead(d *schema.ResourceData, meta interface{}) er
 	d.Set("name", vm.Name)
 	d.Set("display_name", vm.Displayname)
 	d.Set("group", vm.Group)
+	d.Set("delete_protection", vm.Deleteprotection)
 
-	// In some rare cases (when destroying a machine failes) it can happen that
+	// In some rare cases (when destroying a machine fails) it can happen that
 	// an instance does not have any attached NIC anymore.
 	if len(vm.Nic) > 0 {
 		d.Set("network_id", vm.Nic[0].Networkid)
@@ -407,23 +629,41 @@ func resourceCloudStackInstanceRead(d *schema.ResourceData, meta interface{}) er
 		d.Set("security_group_names", groups)
 	}
 
-	tags := make(map[string]interface{})
-	for _, tag := range vm.Tags {
-		tags[tag.Key] = tag.Value
-	}
-	d.Set("tags", tags)
+	d.Set("tags", tagsToMap(vm.Tags))
 
 	setValueOrID(d, "service_offering", vm.Serviceofferingname, vm.Serviceofferingid)
+	setValueOrID(d, "disk_offering", vm.Diskofferingname, vm.Diskofferingid)
 	setValueOrID(d, "template", vm.Templatename, vm.Templateid)
 	setValueOrID(d, "project", vm.Project, vm.Projectid)
 	setValueOrID(d, "zone", vm.Zonename, vm.Zoneid)
+	d.Set("uefi", strings.EqualFold(vm.Boottype, "UEFI"))
+	if strings.EqualFold(vm.Boottype, "UEFI") && vm.Bootmode != "" {
+		d.Set("boot_mode", vm.Bootmode)
+	}
+
+	if vm.Userdataid != "" {
+		d.Set("userdata_id", vm.Userdataid)
+	}
+
+	if vm.Userdata != "" {
+		decoded, err := base64.StdEncoding.DecodeString(vm.Userdata)
+		if err != nil {
+			d.Set("user_data", vm.Userdata)
+		} else {
+			d.Set("user_data", string(decoded))
+		}
+	}
+
+	if vm.Userdatadetails != "" {
+		log.Printf("[DEBUG] Instance %s has userdata details: %s", vm.Name, vm.Userdatadetails)
+	}
 
 	return nil
 }
 
 func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) error {
+
 	cs := meta.(*cloudstack.CloudStackClient)
-	d.Partial(true)
 
 	name := d.Get("name").(string)
 
@@ -444,7 +684,6 @@ func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) 
 				"Error updating the display name for instance %s: %s", name, err)
 		}
 
-		d.SetPartial("display_name")
 	}
 
 	// Check if the group is changed and if so, update the virtual machine
@@ -464,12 +703,13 @@ func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) 
 				"Error updating the group for instance %s: %s", name, err)
 		}
 
-		d.SetPartial("group")
 	}
 
 	// Attributes that require reboot to update
 	if d.HasChange("name") || d.HasChange("service_offering") || d.HasChange("affinity_group_ids") ||
-		d.HasChange("affinity_group_names") || d.HasChange("keypair") || d.HasChange("user_data") {
+		d.HasChange("affinity_group_names") || d.HasChange("keypair") || d.HasChange("keypairs") ||
+		d.HasChange("user_data") || d.HasChange("userdata_id") || d.HasChange("userdata_details") {
+
 		// Before we can actually make these changes, the virtual machine must be stopped
 		_, err := cs.VirtualMachine.StopVirtualMachine(
 			cs.VirtualMachine.NewStopVirtualMachineParams(d.Id()))
@@ -495,15 +735,20 @@ func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) 
 					"Error updating the name for instance %s: %s", name, err)
 			}
 
-			d.SetPartial("name")
 		}
 
 		// Check if the service offering is changed and if so, update the offering
 		if d.HasChange("service_offering") {
 			log.Printf("[DEBUG] Service offering changed for %s, starting update", name)
 
-			// Retrieve the service_offering ID
-			serviceofferingid, e := retrieveID(cs, "service_offering", d.Get("service_offering").(string))
+			// Retrieve the zone ID first (needed for service_offering lookup)
+			zoneid, e := retrieveID(cs, "zone", d.Get("zone").(string))
+			if e != nil {
+				return e.Error()
+			}
+
+			// Retrieve the service_offering ID (filtered by zone)
+			serviceofferingid, e := retrieveServiceOfferingID(cs, zoneid, d.Get("service_offering").(string))
 			if e != nil {
 				return e.Error()
 			}
@@ -517,7 +762,6 @@ func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) 
 				return fmt.Errorf(
 					"Error changing the service offering for instance %s: %s", name, err)
 			}
-			d.SetPartial("service_offering")
 		}
 
 		// Check if the affinity group IDs have changed and if so, update the IDs
@@ -540,7 +784,6 @@ func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) 
 				return fmt.Errorf(
 					"Error updating the affinity groups for instance %s: %s", name, err)
 			}
-			d.SetPartial("affinity_group_ids")
 		}
 
 		// Check if the affinity group names have changed and if so, update the names
@@ -563,14 +806,37 @@ func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) 
 				return fmt.Errorf(
 					"Error updating the affinity groups for instance %s: %s", name, err)
 			}
-			d.SetPartial("affinity_group_names")
 		}
 
 		// Check if the keypair has changed and if so, update the keypair
-		if d.HasChange("keypair") {
-			log.Printf("[DEBUG] SSH keypair changed for %s, starting update", name)
+		if d.HasChange("keypair") || d.HasChange("keypairs") {
+			log.Printf("[DEBUG] SSH keypair(s) changed for %s, starting update", name)
 
-			p := cs.SSH.NewResetSSHKeyForVirtualMachineParams(d.Id(), d.Get("keypair").(string))
+			p := cs.SSH.NewResetSSHKeyForVirtualMachineParams(d.Id())
+
+			if keypair, ok := d.GetOk("keypair"); ok {
+				p.SetKeypair(keypair.(string))
+			}
+
+			if keypairs, ok := d.GetOk("keypairs"); ok {
+
+				// Convert keypairsInterface to []interface{}
+				keypairsInterfaces := keypairs.([]interface{})
+
+				// Now, safely convert []interface{} to []string with error handling
+				strKeyPairs := make([]string, len(keypairsInterfaces))
+
+				for i, v := range keypairsInterfaces {
+					switch v := v.(type) {
+					case string:
+						strKeyPairs[i] = v
+					default:
+						log.Printf("Value at index %d is not a string: %v", i, v)
+						continue
+					}
+				}
+				p.SetKeypairs(strKeyPairs)
+			}
 
 			// If there is a project supplied, we retrieve and set the project id
 			if err := setProjectid(p, cs, d); err != nil {
@@ -580,16 +846,15 @@ func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) 
 			_, err = cs.SSH.ResetSSHKeyForVirtualMachine(p)
 			if err != nil {
 				return fmt.Errorf(
-					"Error changing the SSH keypair for instance %s: %s", name, err)
+					"Error changing the SSH keypair(s) for instance %s: %s", name, err)
 			}
-			d.SetPartial("keypair")
 		}
 
 		// Check if the user data has changed and if so, update the user data
 		if d.HasChange("user_data") {
 			log.Printf("[DEBUG] user_data changed for %s, starting update", name)
 
-			ud, err := getUserData(d.Get("user_data").(string), cs.HTTPGETOnly)
+			ud, err := getUserData(d.Get("user_data").(string))
 			if err != nil {
 				return err
 			}
@@ -601,7 +866,38 @@ func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) 
 				return fmt.Errorf(
 					"Error updating user_data for instance %s: %s", name, err)
 			}
-			d.SetPartial("user_data")
+		}
+
+		if d.HasChange("userdata_id") {
+			log.Printf("[DEBUG] userdata_id changed for %s, starting update", name)
+
+			p := cs.VirtualMachine.NewUpdateVirtualMachineParams(d.Id())
+			if userdataID, ok := d.GetOk("userdata_id"); ok {
+				p.SetUserdataid(userdataID.(string))
+			}
+			_, err := cs.VirtualMachine.UpdateVirtualMachine(p)
+			if err != nil {
+				return fmt.Errorf(
+					"Error updating userdata_id for instance %s: %s", name, err)
+			}
+		}
+
+		if d.HasChange("userdata_details") {
+			log.Printf("[DEBUG] userdata_details changed for %s, starting update", name)
+
+			p := cs.VirtualMachine.NewUpdateVirtualMachineParams(d.Id())
+			if userdataDetails, ok := d.GetOk("userdata_details"); ok {
+				ud := make(map[string]string)
+				for k, v := range userdataDetails.(map[string]interface{}) {
+					ud[k] = v.(string)
+				}
+				p.SetUserdatadetails(ud)
+			}
+			_, err := cs.VirtualMachine.UpdateVirtualMachine(p)
+			if err != nil {
+				return fmt.Errorf(
+					"Error updating userdata_details for instance %s: %s", name, err)
+			}
 		}
 
 		// Start the virtual machine again
@@ -613,15 +909,41 @@ func resourceCloudStackInstanceUpdate(d *schema.ResourceData, meta interface{}) 
 		}
 	}
 
-	// Check is the tags have changed and if so, update the tags
+	// Check if the tags have changed and if so, update the tags
 	if d.HasChange("tags") {
 		if err := updateTags(cs, d, "UserVm"); err != nil {
 			return fmt.Errorf("Error updating tags on instance %s: %s", name, err)
 		}
-		d.SetPartial("tags")
 	}
 
-	d.Partial(false)
+	// Check if the details have changed and if so, update the details
+	if d.HasChange("details") {
+		p := cs.VirtualMachine.NewUpdateVirtualMachineParams(d.Id())
+		vmDetails := make(map[string]string)
+		if details := d.Get("details"); details != nil {
+			for k, v := range details.(map[string]interface{}) {
+				vmDetails[k] = v.(string)
+			}
+		}
+		p.SetDetails(vmDetails)
+		_, err := cs.VirtualMachine.UpdateVirtualMachine(p)
+		if err != nil {
+			return fmt.Errorf(
+				"Error updating the details for instance %s: %s", vmDetails, err)
+		}
+	}
+
+	// Check if the delete protection has changed and if so, update the deleteprotection
+	if d.HasChange("delete_protection") {
+		p := cs.VirtualMachine.NewUpdateVirtualMachineParams(d.Id())
+		p.SetDeleteprotection(d.Get("delete_protection").(bool))
+
+		_, err := cs.VirtualMachine.UpdateVirtualMachine(p)
+		if err != nil {
+			return fmt.Errorf(
+				"Error updating the delete protection for instance %s: %s", name, err)
+		}
+	}
 
 	return resourceCloudStackInstanceRead(d, meta)
 }
@@ -658,24 +980,10 @@ func resourceCloudStackInstanceImport(d *schema.ResourceData, meta interface{}) 
 }
 
 // getUserData returns the user data as a base64 encoded string
-func getUserData(userData string, httpGetOnly bool) (string, error) {
+func getUserData(userData string) (string, error) {
 	ud := userData
 	if _, err := base64.StdEncoding.DecodeString(ud); err != nil {
 		ud = base64.StdEncoding.EncodeToString([]byte(userData))
-	}
-
-	// deployVirtualMachine uses POST by default, so max userdata is 32K
-	maxUD := 32768
-
-	if httpGetOnly {
-		// deployVirtualMachine using GET instead, so max userdata is 2K
-		maxUD = 2048
-	}
-
-	if len(ud) > maxUD {
-		return "", fmt.Errorf(
-			"The supplied user_data contains %d bytes after encoding, "+
-				"this exeeds the limit of %d bytes", len(ud), maxUD)
 	}
 
 	return ud, nil

@@ -22,8 +22,8 @@ package cloudstack
 import (
 	"log"
 
-	"github.com/apache/cloudstack-go/v2/cloudstack"
-	"github.com/hashicorp/terraform/helper/schema"
+	"github.com/ablecloud-team/ablestack-mold-go/v2/cloudstack"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 // metadataSchema returns the schema to use for metadata
@@ -59,7 +59,7 @@ func getMetadata(cs *cloudstack.CloudStackClient, d *schema.ResourceData, resour
 	if err != nil {
 		return nil, err
 	}
-	// Only return metadata values that were explicitely set
+	// Only return metadata values that were explicitly set
 	var existingFilter map[string]interface{}
 	if metadata, ok := d.GetOk("metadata"); ok {
 		existingFilter = metadata.(map[string]interface{})

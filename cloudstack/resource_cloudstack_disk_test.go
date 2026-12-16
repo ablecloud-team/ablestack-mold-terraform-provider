@@ -21,11 +21,12 @@ package cloudstack
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
-	"github.com/apache/cloudstack-go/v2/cloudstack"
-	"github.com/hashicorp/terraform/helper/resource"
-	"github.com/hashicorp/terraform/terraform"
+	"github.com/ablecloud-team/ablestack-mold-go/v2/cloudstack"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 func TestAccCloudStackDisk_basic(t *testing.T) {
@@ -116,7 +117,46 @@ func TestAccCloudStackDisk_import(t *testing.T) {
 				ResourceName:            "cloudstack_disk.foo",
 				ImportState:             true,
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"shrink_ok"},
+				ImportStateVerifyIgnore: []string{"shrink_ok", "reattach_on_change"},
+			},
+		},
+	})
+}
+
+func TestAccCloudStackDisk_deleteProtection(t *testing.T) {
+	var disk cloudstack.Volume
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		Providers:    testAccProviders,
+		CheckDestroy: testAccCheckCloudStackDiskDestroy,
+		Steps: []resource.TestStep{
+			{
+				// create disk with delete protection enabled
+				Config: fmt.Sprintf(testAccCloudStackDisk_deleteProtection, true),
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckCloudStackDiskExists("cloudstack_disk.foo", &disk),
+					resource.TestCheckResourceAttr("cloudstack_disk.foo", "delete_protection", "true"),
+				),
+			},
+			{
+				// attempt to destroy disk. expected to fail due to delete protection is enabled
+				Config:      fmt.Sprintf(testAccCloudStackDisk_deleteProtection, true),
+				Destroy:     true,
+				ExpectError: regexp.MustCompile(".*has delete protection enabled and cannot be deleted\\."),
+			},
+			{
+				// disable delete protection
+				Config: fmt.Sprintf(testAccCloudStackDisk_deleteProtection, false),
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckCloudStackDiskExists("cloudstack_disk.foo", &disk),
+					resource.TestCheckResourceAttr("cloudstack_disk.foo", "delete_protection", "false"),
+				),
+			},
+			{
+				// destroy disk. expected to pass due to delete protection is disabled
+				Config:  fmt.Sprintf(testAccCloudStackDisk_deleteProtection, false),
+				Destroy: true,
 			},
 		},
 	})
@@ -228,6 +268,7 @@ resource "cloudstack_disk" "foo" {
 const testAccCloudStackDisk_deviceID = `
 resource "cloudstack_network" "foo" {
   name = "terraform-network"
+  display_text = "terraform-network"
   cidr = "10.1.1.0/24"
   network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
   zone = "Sandbox-simulator"
@@ -237,9 +278,9 @@ resource "cloudstack_instance" "foobar" {
   name = "terraform-test"
   display_name = "terraform"
   service_offering= "Small Instance"
-  network_id = "${cloudstack_network.foo.id}"
+  network_id = cloudstack_network.foo.id
   template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
-  zone = "${cloudstack_network.foo.zone}"
+  zone = cloudstack_network.foo.zone
   expunge = true
 }
 
@@ -248,6 +289,18 @@ resource "cloudstack_disk" "foo" {
   attach = true
   device_id = 4
   disk_offering = "Small"
-  virtual_machine_id = "${cloudstack_instance.foobar.id}"
-  zone = "${cloudstack_instance.foobar.zone}"
+  virtual_machine_id = cloudstack_instance.foobar.id
+  zone = cloudstack_instance.foobar.zone
+}`
+
+const testAccCloudStackDisk_deleteProtection = `
+resource "cloudstack_disk" "foo" {
+  name = "terraform-disk"
+  attach = false
+  disk_offering = "Small"
+  zone = "Sandbox-simulator"
+  delete_protection = %t
+  tags = {
+    terraform-tag = "true"
+  }
 }`

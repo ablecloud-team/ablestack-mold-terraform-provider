@@ -21,6 +21,7 @@ resource "cloudstack_loadbalancer_rule" "default" {
   private_port  = 80
   public_port   = 80
   member_ids    = ["f8141e2f-4e7e-4c63-9362-986c908b7ea7"]
+  cidrlist      = ["12.34.56.78/30","99.99.99.99/32"]
 }
 ```
 
@@ -58,6 +59,8 @@ The following arguments are supported:
 * `member_ids` - (Required) List of instance IDs to assign to the load balancer
     rule. Changing this forces a new resource to be created.
 
+* `cidrlist` - (Optional) A CIDR list to allow access to the given ports.
+
 * `project` - (Optional) The name or ID of the project to deploy this
     instance to. Changing this forces a new resource to be created.
 
@@ -67,3 +70,21 @@ The following attributes are exported:
 
 * `id` - The load balancer rule ID.
 * `description` - The description of the load balancer rule.
+
+## Import
+
+Load balancer rules can be imported; use `<LOADBALANCERRULEID>` as the import ID. For
+example:
+
+```shell
+$ terraform import cloudstack_loadbalancer_rule.default 6226ea4d-9cbe-4cc9-b30c-b9532146da5b
+```
+
+When importing into a project you need to prefix the import ID with the project name:
+
+```shell
+$ terraform import cloudstack_loadbalancer_rule.default my-project/6226ea4d-9cbe-4cc9-b30c-b9532146da5b
+```
+
+*NOTE: `certificate_id` cannot be read back from the CloudStack API, so it will
+always be empty after an import.*

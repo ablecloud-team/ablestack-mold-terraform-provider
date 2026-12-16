@@ -24,8 +24,8 @@ import (
 	"log"
 	"strings"
 
-	"github.com/apache/cloudstack-go/v2/cloudstack"
-	"github.com/hashicorp/terraform/helper/schema"
+	"github.com/ablecloud-team/ablestack-mold-go/v2/cloudstack"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 func resourceCloudStackPrivateGateway() *schema.Resource {
@@ -85,6 +85,12 @@ func resourceCloudStackPrivateGateway() *schema.Resource {
 				Required: true,
 				ForceNew: true,
 			},
+
+			"bypass_vlan_overlap_check": {
+				Type:     schema.TypeBool,
+				Optional: true,
+				Default:  false,
+			},
 		},
 	}
 }
@@ -100,9 +106,9 @@ func resourceCloudStackPrivateGatewayCreate(d *schema.ResourceData, meta interfa
 		d.Get("gateway").(string),
 		ipaddress,
 		d.Get("netmask").(string),
-		d.Get("vlan").(string),
 		d.Get("vpc_id").(string),
 	)
+	p.SetVlan(d.Get("vlan").(string))
 
 	// Retrieve the network_offering ID
 	if networkofferingid != "" {
@@ -117,6 +123,11 @@ func resourceCloudStackPrivateGatewayCreate(d *schema.ResourceData, meta interfa
 	if aclid, ok := d.GetOk("acl_id"); ok {
 		// Set the acl ID
 		p.SetAclid(aclid.(string))
+	}
+
+	// Set bypass_vlan_overlap_check if specified
+	if bypassVlanOverlapCheck, ok := d.GetOk("bypass_vlan_overlap_check"); ok {
+		p.SetBypassvlanoverlapcheck(bypassVlanOverlapCheck.(bool))
 	}
 
 	// Create the new private gateway
@@ -148,7 +159,7 @@ func resourceCloudStackPrivateGatewayRead(d *schema.ResourceData, meta interface
 	d.Set("gateway", gw.Gateway)
 	d.Set("ip_address", gw.Ipaddress)
 	d.Set("netmask", gw.Netmask)
-	d.Set("vlan", gw.Vlan)
+	d.Set("vlan", strings.Replace(gw.Vlan, "vlan://", "", -1))
 	d.Set("acl_id", gw.Aclid)
 	d.Set("vpc_id", gw.Vpcid)
 
@@ -161,7 +172,7 @@ func resourceCloudStackPrivateGatewayUpdate(d *schema.ResourceData, meta interfa
 	// Replace the ACL if the ID has changed
 	if d.HasChange("acl_id") {
 		p := cs.NetworkACL.NewReplaceNetworkACLListParams(d.Get("acl_id").(string))
-		p.SetNetworkid(d.Id())
+		p.SetGatewayid(d.Id())
 
 		_, err := cs.NetworkACL.ReplaceNetworkACLList(p)
 		if err != nil {
@@ -169,7 +180,7 @@ func resourceCloudStackPrivateGatewayUpdate(d *schema.ResourceData, meta interfa
 		}
 	}
 
-	return resourceCloudStackNetworkRead(d, meta)
+	return resourceCloudStackPrivateGatewayRead(d, meta)
 }
 
 func resourceCloudStackPrivateGatewayDelete(d *schema.ResourceData, meta interface{}) error {
