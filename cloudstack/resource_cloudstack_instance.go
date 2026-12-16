@@ -23,6 +23,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -491,7 +492,7 @@ func resourceCloudStackInstanceCreate(d *schema.ResourceData, meta interface{}) 
 	// Create the new instance
 	r, err := cs.VirtualMachine.DeployVirtualMachine(p)
 	if err != nil {
-		return fmt.Errorf("Error creating the new instance %s: %s", name, err)
+		return instanceDeploymentError(d.Get("name").(string), err)
 	}
 
 	d.SetId(r.Id)
@@ -520,6 +521,19 @@ func resourceCloudStackInstanceCreate(d *schema.ResourceData, meta interface{}) 
 	})
 
 	return resourceCloudStackInstanceRead(d, meta)
+}
+
+// The async SDK returns failed non-text job results as a JSON string.
+// A failed start can leave a VM behind without an ID in Terraform state.
+func instanceDeploymentError(name string, err error) error {
+	const prefix = "Undefined error: "
+	if payload, ok := strings.CutPrefix(err.Error(), prefix); ok {
+		var failure cloudstack.CSError
+		if json.Unmarshal([]byte(payload), &failure) == nil && failure.ErrorCode != 0 && failure.ErrorText != "" {
+			return fmt.Errorf("Error creating the new instance %s: Mold API error %d: %s. Check for a partially created VM in Mold before retrying", name, failure.ErrorCode, failure.ErrorText)
+		}
+	}
+	return fmt.Errorf("Error creating the new instance %s: %w", name, err)
 }
 
 func resourceCloudStackInstanceRead(d *schema.ResourceData, meta interface{}) error {

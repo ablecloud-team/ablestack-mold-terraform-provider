@@ -23,6 +23,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -84,5 +85,40 @@ func TestMoldRequestSignature(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMoldDeploymentError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.FormValue("command") {
+		case "deployVirtualMachine":
+			fmt.Fprint(w, `{"deployvirtualmachineresponse":{"jobid":"job-1"}}`)
+		case "queryAsyncJobResult":
+			fmt.Fprint(w, `{"queryasyncjobresultresponse":{"jobstatus":2,"jobresulttype":"object","jobresult":{"errorcode":530,"errortext":"Unable to start VM"}}}`)
+		default:
+			t.Errorf("unexpected command %q", r.FormValue("command"))
+			http.Error(w, "unexpected request", 400)
+		}
+	}))
+	defer server.Close()
+	cfg := Config{APIURL: server.URL, APIKey: "test", SecretKey: "secret", Timeout: 3}
+	client, err := cfg.NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := client.VirtualMachine
+	_, err = vm.DeployVirtualMachine(vm.NewDeployVirtualMachineParams("offering", "image", "zone"))
+	if err == nil {
+		t.Fatal("expected deployment failure")
+	}
+	got := instanceDeploymentError("probe", err).Error()
+	if !strings.Contains(got, "Mold API error 530: Unable to start VM") || !strings.Contains(got, "before retrying") {
+		t.Fatalf("unexpected diagnostic: %s", got)
+	}
+	for _, msg := range []string{"timeout", "Undefined error: invalid", "Undefined error: {}"} {
+		cause := errors.New(msg)
+		if !errors.Is(instanceDeploymentError("probe", cause), cause) {
+			t.Errorf("lost original error %q", msg)
+		}
 	}
 }
