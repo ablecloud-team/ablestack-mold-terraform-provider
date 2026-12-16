@@ -22,7 +22,7 @@ under the License.
 
 Publish from [ablecloud-team/terraform-provider-ablestack](https://github.com/ablecloud-team/terraform-provider-ablestack)
 to `registry.terraform.io/ablecloud-team/ablestack`. Keep the HCL name `cloudstack` and resource prefix `cloudstack_`.
-The first proposed version is `0.1.0`. A repository rename does not publish a provider.
+Version `0.1.0` is published. Preserve its signed assets. The next candidate is `0.2.0` because HTTPS verification changes the default.
 
 ## One-time setup
 
@@ -93,3 +93,13 @@ and run `terraform state replace-provider registry.terraform.io/cloudstack/cloud
 in a test copy. Substitute the actual old address when different. Review the
 new lock file and a full plan before applying. Test create, in-place update,
 no-change plan and destroy in a dedicated Mold project before production use.
+
+## Documentation release checks
+
+Run `make docs-check` and review the CA migration note. After publishing, check
+both the version-specific Registry documentation and the latest view in a
+fresh browser session. Verify the overview, category navigation, VM resource,
+zone data source and guides against the release tag. For a blank page, record
+the version and browser errors (including providerDocs or ownerName), compare
+the indexed documents and webhook delivery, then retry in a clean session.
+A successful CLI installation alone cannot verify browser rendering.
