@@ -22,7 +22,7 @@ package cloudstack
 import (
 	"encoding/base64"
 	"fmt"
-	"log"
+	"strings"
 
 	"github.com/ablecloud-team/ablestack-mold-go/v2/cloudstack"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -33,6 +33,7 @@ func dataSourceCloudstackUserData() *schema.Resource {
 		Read: dataSourceCloudstackUserDataRead,
 		Schema: map[string]*schema.Schema{
 			"filter": dataSourceFiltersSchema(),
+			"name":   {Type: schema.TypeString, Computed: true},
 			"account": {
 				Type:     schema.TypeString,
 				Computed: true,
@@ -61,7 +62,7 @@ func dataSourceCloudstackUserData() *schema.Resource {
 				Type:     schema.TypeString,
 				Computed: true,
 			},
-			"userdata": {
+			"userdata": {Sensitive: true,
 				Type:     schema.TypeString,
 				Computed: true,
 			},
@@ -76,32 +77,56 @@ func dataSourceCloudstackUserData() *schema.Resource {
 func dataSourceCloudstackUserDataRead(d *schema.ResourceData, meta interface{}) error {
 	cs := meta.(*cloudstack.CloudStackClient)
 
-	name := d.Get("name").(string)
+	filters := map[string]string{}
 	p := cs.User.NewListUserDataParams()
-	p.SetName(name)
-
-	if v, ok := d.GetOk("account"); ok {
-		p.SetAccount(v.(string))
+	for _, raw := range d.Get("filter").(*schema.Set).List() {
+		f := raw.(map[string]interface{})
+		key := strings.ReplaceAll(f["name"].(string), "_", "")
+		value := f["value"].(string)
+		if _, exists := filters[key]; exists || value == "" {
+			return fmt.Errorf("use one nonempty value per user data filter")
+		}
+		switch key {
+		case "name":
+			p.SetName(value)
+		case "id":
+			p.SetId(value)
+		case "account":
+			p.SetAccount(value)
+		case "domainid":
+			p.SetDomainid(value)
+		case "projectid":
+			p.SetProjectid(value)
+		default:
+			return fmt.Errorf("unsupported user data filter %q", key)
+		}
+		filters[key] = value
 	}
-	if v, ok := d.GetOk("domain_id"); ok {
-		p.SetDomainid(v.(string))
-	}
-
-	log.Printf("[DEBUG] Listing user data with name: %s", name)
-	userdataList, err := cs.User.ListUserData(p)
+	list, err := cs.User.ListUserData(p)
 	if err != nil {
-		return fmt.Errorf("Error listing user data with name %s: %s", name, err)
+		return fmt.Errorf("listing user data: %w", err)
 	}
-
-	if len(userdataList.UserData) == 0 {
-		return fmt.Errorf("No user data found with name: %s", name)
+	var userdata *cloudstack.UserData
+	for _, item := range list.UserData {
+		fields := map[string]string{"id": item.Id, "name": item.Name, "account": item.Account, "domainid": item.Domainid, "projectid": item.Projectid}
+		match := true
+		for k, v := range filters {
+			if fields[k] != v {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		if userdata != nil {
+			return fmt.Errorf("multiple user data entries match the filters")
+		}
+		userdata = item
 	}
-	if len(userdataList.UserData) > 1 {
-		return fmt.Errorf("Multiple user data entries found with name: %s", name)
+	if userdata == nil {
+		return fmt.Errorf("no user data matches the filters")
 	}
-
-	userdata := userdataList.UserData[0]
-
 	d.SetId(userdata.Id)
 	d.Set("name", userdata.Name)
 	d.Set("account", userdata.Account)
@@ -111,12 +136,11 @@ func dataSourceCloudstackUserDataRead(d *schema.ResourceData, meta interface{}) 
 	d.Set("userdata_id", userdata.Id)
 	d.Set("params", userdata.Params)
 
-	if userdata.Project != "" {
-		d.Set("project", userdata.Project)
-		d.Set("project_id", userdata.Projectid)
-	}
-
-	if userdata.Userdata != "" {
+	d.Set("project", userdata.Project)
+	d.Set("project_id", userdata.Projectid)
+	if userdata.Userdata == "" {
+		d.Set("userdata", "")
+	} else {
 		decoded, err := base64.StdEncoding.DecodeString(userdata.Userdata)
 		if err != nil {
 			d.Set("userdata", userdata.Userdata) // Fallback: use raw data
