@@ -16,6 +16,7 @@
 # under the License.
 
 name: Setup Cloudstack
+description: Prepare the Apache CloudStack simulator for acceptance tests
 
 inputs:
   cloudstack-version:

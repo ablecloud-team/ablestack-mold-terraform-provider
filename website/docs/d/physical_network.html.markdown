@@ -1,19 +1,19 @@
 ---
 layout: "cloudstack"
-page_title: "CloudStack: cloudstack_physicalnetwork"
+page_title: "CloudStack: cloudstack_physical_network"
 sidebar_current: "docs-cloudstack-datasource-physicalnetwork"
 description: |-
   Gets information about a physical network.
 ---
 
-# cloudstack_physicalnetwork
+# cloudstack_physical_network
 
 Use this data source to get information about a physical network.
 
 ## Example Usage
 
 ```hcl
-data "cloudstack_physicalnetwork" "default" {
+data "cloudstack_physical_network" "default" {
   filter {
     name = "name"
     value = "test-physical-network"
@@ -25,7 +25,7 @@ data "cloudstack_physicalnetwork" "default" {
 
 The following arguments are supported:
 
-* `filter` - (Optional) One or more name/value pairs to filter off of.
+* `filter` - (Required) One or more name/value pairs to filter off of.
 
 ## Attributes Reference
 

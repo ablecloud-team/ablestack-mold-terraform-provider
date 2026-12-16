@@ -19,27 +19,27 @@ Adds or updates a network service provider on a physical network.
 ## Example Usage
 
 ```hcl
-resource "cloudstack_physicalnetwork" "default" {
+resource "cloudstack_physical_network" "default" {
   name = "test-physical-network"
   zone = "zone-name"
 }
 
 resource "cloudstack_network_service_provider" "virtualrouter" {
   name                = "VirtualRouter"
-  physical_network_id = cloudstack_physicalnetwork.default.id
+  physical_network_id = cloudstack_physical_network.default.id
   service_list        = ["Dhcp", "Dns", "Firewall", "LoadBalancer", "SourceNat", "StaticNat", "PortForwarding", "Vpn"]
   state               = "Enabled"
 }
 
 resource "cloudstack_network_service_provider" "vpcvirtualrouter" {
   name                = "VpcVirtualRouter"
-  physical_network_id = cloudstack_physicalnetwork.default.id
+  physical_network_id = cloudstack_physical_network.default.id
   service_list        = ["Dhcp", "Dns", "SourceNat", "StaticNat", "NetworkACL", "PortForwarding", "Lb", "UserData", "Vpn"]
 }
 
 resource "cloudstack_network_service_provider" "securitygroup" {
   name                = "SecurityGroupProvider"
-  physical_network_id = cloudstack_physicalnetwork.default.id
+  physical_network_id = cloudstack_physical_network.default.id
   # Note: service_list is predefined for SecurityGroupProvider
   state               = "Enabled"  # Optional: providers are created in "Disabled" state by default
 }

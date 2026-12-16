@@ -13,13 +13,13 @@ Adds a traffic type to a physical network.
 ## Example Usage
 
 ```hcl
-resource "cloudstack_physicalnetwork" "default" {
+resource "cloudstack_physical_network" "default" {
   name = "test-physical-network"
   zone = "zone-name"
 }
 
 resource "cloudstack_traffic_type" "management" {
-  physical_network_id = cloudstack_physicalnetwork.default.id
+  physical_network_id = cloudstack_physical_network.default.id
   type                = "Management"
   
   kvm_network_label    = "cloudbr0"
@@ -28,7 +28,7 @@ resource "cloudstack_traffic_type" "management" {
 }
 
 resource "cloudstack_traffic_type" "guest" {
-  physical_network_id = cloudstack_physicalnetwork.default.id
+  physical_network_id = cloudstack_physical_network.default.id
   type                = "Guest"
   
   kvm_network_label    = "cloudbr1"

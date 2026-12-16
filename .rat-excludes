@@ -5,5 +5,5 @@ rat-report.txt
 apache-rat-0.17
 .gitignore
 .rat-excludes
-.terraform-registry
 website
+terraform-registry-manifest.json
