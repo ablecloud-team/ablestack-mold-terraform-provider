@@ -20,9 +20,8 @@
 package cloudstack
 
 import (
-	"errors"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 
-	"github.com/go-ini/ini"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
@@ -32,14 +31,12 @@ func Provider() *schema.Provider {
 			"api_url": {
 				Type:          schema.TypeString,
 				Optional:      true,
-				DefaultFunc:   schema.EnvDefaultFunc("CLOUDSTACK_API_URL", nil),
 				ConflictsWith: []string{"config", "profile"},
 			},
 
 			"api_key": {
 				Type:          schema.TypeString,
 				Optional:      true,
-				DefaultFunc:   schema.EnvDefaultFunc("CLOUDSTACK_API_KEY", nil),
 				ConflictsWith: []string{"config", "profile"},
 				Sensitive:     true,
 			},
@@ -47,7 +44,6 @@ func Provider() *schema.Provider {
 			"secret_key": {
 				Type:          schema.TypeString,
 				Optional:      true,
-				DefaultFunc:   schema.EnvDefaultFunc("CLOUDSTACK_SECRET_KEY", nil),
 				ConflictsWith: []string{"config", "profile"},
 				Sensitive:     true,
 			},
@@ -65,15 +61,16 @@ func Provider() *schema.Provider {
 			},
 
 			"http_get_only": {
-				Type:        schema.TypeBool,
-				Required:    true,
-				DefaultFunc: schema.EnvDefaultFunc("CLOUDSTACK_HTTP_GET_ONLY", false),
+				Type:     schema.TypeBool,
+				Optional: true,
 			},
 
+			"ca_cert_file":         {Type: schema.TypeString, Optional: true},
+			"insecure_skip_verify": {Type: schema.TypeBool, Optional: true},
 			"timeout": {
-				Type:        schema.TypeInt,
-				Required:    true,
-				DefaultFunc: schema.EnvDefaultFunc("CLOUDSTACK_TIMEOUT", 900),
+				ValidateFunc: validation.IntAtLeast(1),
+				Type:         schema.TypeInt,
+				Optional:     true,
 			},
 		},
 
@@ -185,49 +182,25 @@ func Provider() *schema.Provider {
 }
 
 func providerConfigure(d *schema.ResourceData) (any, error) {
-	apiURL, apiURLOK := d.GetOk("api_url")
-	apiKey, apiKeyOK := d.GetOk("api_key")
-	secretKey, secretKeyOK := d.GetOk("secret_key")
-	config, configOK := d.GetOk("config")
-	profile, profileOK := d.GetOk("profile")
-
-	switch {
-	case apiURLOK, apiKeyOK, secretKeyOK:
-		if !(apiURLOK && apiKeyOK && secretKeyOK) {
-			return nil, errors.New("'api_url', 'api_key' and 'secret_key' should all have values")
-		}
-	case configOK, profileOK:
-		if !(configOK && profileOK) {
-			return nil, errors.New("'config' and 'profile' should both have a value")
-		}
-	default:
-		return nil, errors.New(
-			"either 'api_url', 'api_key' and 'secret_key' or 'config' and 'profile' should have values")
+	s := providerSettings{
+		url:     d.Get("api_url").(string),
+		key:     d.Get("api_key").(string),
+		secret:  d.Get("secret_key").(string),
+		file:    d.Get("config").(string),
+		profile: d.Get("profile").(string),
+		ca:      d.Get("ca_cert_file").(string),
 	}
-
-	if configOK && profileOK {
-		cfg, err := ini.Load(config.(string))
-		if err != nil {
-			return nil, err
-		}
-
-		section, err := cfg.GetSection(profile.(string))
-		if err != nil {
-			return nil, err
-		}
-
-		apiURL = section.Key("url").String()
-		apiKey = section.Key("apikey").String()
-		secretKey = section.Key("secretkey").String()
+	if v, ok := d.GetOkExists("timeout"); ok {
+		n := int64(v.(int))
+		s.timeout = &n
 	}
-
-	cfg := Config{
-		APIURL:      apiURL.(string),
-		APIKey:      apiKey.(string),
-		SecretKey:   secretKey.(string),
-		HTTPGETOnly: d.Get("http_get_only").(bool),
-		Timeout:     int64(d.Get("timeout").(int)),
+	if v, ok := d.GetOkExists("http_get_only"); ok {
+		b := v.(bool)
+		s.getOnly = &b
 	}
-
-	return cfg.NewClient()
+	if v, ok := d.GetOkExists("insecure_skip_verify"); ok {
+		b := v.(bool)
+		s.insecure = &b
+	}
+	return s.client()
 }

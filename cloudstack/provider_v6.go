@@ -19,9 +19,6 @@ package cloudstack
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"strconv"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/providervalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -35,6 +32,8 @@ import (
 type CloudstackProvider struct{}
 
 type CloudstackProviderModel struct {
+	CA          types.String `tfsdk:"ca_cert_file"`
+	Insecure    types.Bool   `tfsdk:"insecure_skip_verify"`
 	ApiUrl      types.String `tfsdk:"api_url"`
 	ApiKey      types.String `tfsdk:"api_key"`
 	SecretKey   types.String `tfsdk:"secret_key"`
@@ -57,6 +56,8 @@ func (p *CloudstackProvider) Metadata(ctx context.Context, req provider.Metadata
 func (p *CloudstackProvider) Schema(ctx context.Context, req provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Attributes: map[string]schema.Attribute{
+			"ca_cert_file":         schema.StringAttribute{Optional: true},
+			"insecure_skip_verify": schema.BoolAttribute{Optional: true},
 			"api_url": schema.StringAttribute{
 				Optional: true,
 			},
@@ -85,51 +86,27 @@ func (p *CloudstackProvider) Schema(ctx context.Context, req provider.SchemaRequ
 }
 
 func (p *CloudstackProvider) Configure(ctx context.Context, req provider.ConfigureRequest, resp *provider.ConfigureResponse) {
-	apiUrl := os.Getenv("CLOUDSTACK_API_URL")
-	apiKey := os.Getenv("CLOUDSTACK_API_KEY")
-	secretKey := os.Getenv("CLOUDSTACK_SECRET_KEY")
-	httpGetOnly, _ := strconv.ParseBool(os.Getenv("CLOUDSTACK_HTTP_GET_ONLY"))
-	timeout, _ := strconv.ParseInt(os.Getenv("CLOUDSTACK_TIMEOUT"), 2, 64)
-
 	var data CloudstackProviderModel
-
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
-
-	if data.ApiUrl.ValueString() != "" {
-		apiUrl = data.ApiUrl.ValueString()
-	}
-
-	if data.ApiKey.ValueString() != "" {
-		apiKey = data.ApiKey.ValueString()
-	}
-
-	if data.SecretKey.ValueString() != "" {
-		secretKey = data.SecretKey.ValueString()
-	}
-
-	if data.HttpGetOnly.ValueBool() {
-		httpGetOnly = true
-	}
-
-	if data.Timeout.ValueInt64() != 0 {
-		timeout = data.Timeout.ValueInt64()
-	}
-
-	cfg := Config{
-		APIURL:      apiUrl,
-		APIKey:      apiKey,
-		SecretKey:   secretKey,
-		HTTPGETOnly: httpGetOnly,
-		Timeout:     timeout,
-	}
-
-	client, err := cfg.NewClient()
-
-	if err != nil {
-		resp.Diagnostics.AddError("cloudstack", fmt.Sprintf("failed to create client: %T", err))
+	if resp.Diagnostics.HasError() {
 		return
 	}
-
+	s := providerSettings{
+		url:      data.ApiUrl.ValueString(),
+		key:      data.ApiKey.ValueString(),
+		secret:   data.SecretKey.ValueString(),
+		file:     data.Config.ValueString(),
+		profile:  data.Profile.ValueString(),
+		ca:       data.CA.ValueString(),
+		getOnly:  data.HttpGetOnly.ValueBoolPointer(),
+		timeout:  data.Timeout.ValueInt64Pointer(),
+		insecure: data.Insecure.ValueBoolPointer(),
+	}
+	client, err := s.client()
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid ABLESTACK Mold configuration", err.Error())
+		return
+	}
 	resp.ResourceData = client
 	resp.DataSourceData = client
 }

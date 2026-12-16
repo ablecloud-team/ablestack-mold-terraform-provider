@@ -1,0 +1,94 @@
+---
+subcategory: "VPC and VPN"
+page_title: "ABLESTACK Mold: cloudstack_network_acl"
+---
+
+# cloudstack_network_acl
+
+Creates a Network ACL for the given VPC.
+
+## Example Usage
+
+### Basic Network ACL
+
+```hcl
+variable "vpc_id" {
+  type = string
+}
+
+resource "cloudstack_network_acl" "default" {
+  name   = "test-acl"
+  vpc_id = var.vpc_id
+}
+```
+
+### Network ACL with Automatic Project Inheritance
+
+```hcl
+# Create a VPC in a project
+resource "cloudstack_vpc" "project_vpc" {
+  name         = "project-vpc"
+  cidr         = "10.0.0.0/16"
+  vpc_offering = "Default VPC offering"
+  project      = "my-project"
+  zone         = "Zone"
+}
+
+# Network ACL automatically inherits project from VPC
+resource "cloudstack_network_acl" "project_acl" {
+  name        = "project-acl"
+  description = "ACL for project VPC"
+  vpc_id      = cloudstack_vpc.project_vpc.id
+  # project is automatically inherited from the VPC
+}
+```
+
+## Argument Reference
+
+The following arguments are supported:
+
+* `name` - (Required) The name of the ACL. Changing this forces a new resource
+    to be created.
+
+* `description` - (Optional) The description of the ACL. Changing this forces a
+    new resource to be created.
+
+* `project` - (Optional) The name or ID of the project to deploy this
+    resource to. Changing this forces a new resource to be created. If not
+    specified, the project will be automatically inherited from the VPC.
+
+* `vpc_id` - (Required) The ID of the VPC to create this ACL for. Changing this
+   forces a new resource to be created.
+
+## Attributes Reference
+
+The following attributes are exported:
+
+* `id` - The ID of the Network ACL
+
+## Import
+
+Network ACLs can be imported; use `<NETWORK ACL ID>` as the import ID. For
+example:
+
+```shell
+terraform import cloudstack_network_acl.default e8b5982a-1b50-4ea9-9920-6ea2290c7359
+```
+
+When importing into a project you need to prefix the import ID with the project name:
+
+```shell
+terraform import cloudstack_network_acl.default my-project/e8b5982a-1b50-4ea9-9920-6ea2290c7359
+```
+
+<!-- BEGIN generated schema -->
+## Schema
+
+| Field | Type | Usage |
+|---|---|---|
+| `description` | string | Optional |
+| `id` | string | Optional |
+| `name` | string | Required |
+| `project` | string | Optional |
+| `vpc_id` | string | Required |
+<!-- END generated schema -->
