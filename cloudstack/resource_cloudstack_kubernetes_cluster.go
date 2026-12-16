@@ -25,7 +25,7 @@ import (
 	"strings"
 
 	"github.com/apache/cloudstack-go/v2/cloudstack"
-	"github.com/hashicorp/terraform/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 func resourceCloudStackKubernetesCluster() *schema.Resource {
@@ -121,10 +121,98 @@ func resourceCloudStackKubernetesCluster() *schema.Resource {
 				// Default:  "Running",
 			},
 
+			"account": {
+				Type:        schema.TypeString,
+				Optional:    true,
+				ForceNew:    true,
+				Description: "An optional account for the Kubernetes cluster. Must be used with domain_id.",
+			},
+
+			"domain_id": {
+				Type:        schema.TypeString,
+				Optional:    true,
+				ForceNew:    true,
+				Description: "An optional domain ID for the Kubernetes cluster. If the account parameter is used, domain_id must also be used. Hosts dedicated to the specified domain will be used for deploying the cluster",
+			},
+
 			"project": {
 				Type:     schema.TypeString,
 				Optional: true,
 				ForceNew: true,
+			},
+
+			"noderootdisksize": {
+				Type:     schema.TypeInt,
+				Optional: true,
+				Default:  8,
+			},
+
+			"docker_registry_url": {
+				Type:     schema.TypeString,
+				Optional: true,
+				ForceNew: true,
+			},
+
+			"docker_registry_username": {
+				Type:     schema.TypeString,
+				Optional: true,
+				ForceNew: true,
+			},
+
+			"docker_registry_password": {
+				Type:      schema.TypeString,
+				Optional:  true,
+				ForceNew:  true,
+				Sensitive: true,
+			},
+
+			"as_number": {
+				Type:        schema.TypeInt,
+				Optional:    true,
+				ForceNew:    true,
+				Description: "An optional as number for the Kubernetes cluster",
+			},
+
+			"cni_config_details": {
+				Type:        schema.TypeMap,
+				Optional:    true,
+				ForceNew:    true,
+				Description: "An optional map of CNI configuration details. It is used to specify the parameters values for the variables in userdata",
+			},
+
+			"cni_configuration_id": {
+				Type:        schema.TypeString,
+				Optional:    true,
+				ForceNew:    true,
+				Description: "An optional CNI configuration ID for the Kubernetes cluster. If not specified, the default CNI configuration will be used",
+			},
+
+			"etcd_nodes_size": {
+				Type:        schema.TypeInt,
+				Optional:    true,
+				ForceNew:    true, // For now
+				Description: "Number of etcd nodes in the Kubernetes cluster. Default is 0",
+			},
+
+			"hypervisor": {
+				Type:        schema.TypeString,
+				Optional:    true,
+				ForceNew:    true,
+				Description: "The hypervisor on which to deploy the cluster.",
+			},
+
+			"node_offerings": {
+				Type:        schema.TypeMap,
+				Optional:    true,
+				ForceNew:    true,
+				Description: "An optional map of node roles to service offerings. If not specified, the service_offering parameter will be used for all node roles. Valid roles are: worker, control, etcd",
+			},
+
+			"node_templates": {
+				Type:        schema.TypeMap,
+				Optional:    true,
+				ForceNew:    true,
+				Description: "An optional map of node roles to instance templates. If not specified, system VM template will be used. Valid roles are: worker, control, etcd",
 			},
 		},
 	}
@@ -171,15 +259,97 @@ func resourceCloudStackKubernetesClusterCreate(d *schema.ResourceData, meta inte
 	if controlNodesSize, ok := d.GetOk("control_nodes_size"); ok {
 		p.SetControlnodes(int64(controlNodesSize.(int)))
 	}
+	if noderootdisksize, ok := d.GetOk("noderootdisksize"); ok {
+		p.SetNoderootdisksize(int64(noderootdisksize.(int)))
+	}
+	if dockerurl, ok := d.GetOk("docker_registry_url"); ok {
+		p.SetDockerregistryurl(dockerurl.(string))
+	}
+	if dockerusername, ok := d.GetOk("docker_registry_username"); ok {
+		p.SetDockerregistryusername(dockerusername.(string))
+	}
+	if dockerpassword, ok := d.GetOk("docker_registry_password"); ok {
+		p.SetDockerregistrypassword(dockerpassword.(string))
+	}
 
 	// If there is a project supplied, we retrieve and set the project id
 	if err := setProjectid(p, cs, d); err != nil {
 		return err
 	}
 
+	if account, ok := d.GetOk("account"); ok {
+		p.SetAccount(account.(string))
+	}
+	if domainID, ok := d.GetOk("domain_id"); ok {
+		p.SetDomainid(domainID.(string))
+	}
+
+	if asNumber, ok := d.GetOk("as_number"); ok {
+		p.SetAsnumber(int64(asNumber.(int)))
+	}
+
+	if etcdNodesSize, ok := d.GetOk("etcd_nodes_size"); ok {
+		p.SetEtcdnodes(int64(etcdNodesSize.(int)))
+	}
+
+	if hypervisor, ok := d.GetOk("hypervisor"); ok {
+		p.SetHypervisor(hypervisor.(string))
+	}
+
+	if cniConfigID, ok := d.GetOk("cni_configuration_id"); ok {
+		p.SetCniconfigurationid(cniConfigID.(string))
+	}
+
+	if nodeOfferings, ok := d.GetOk("node_offerings"); ok {
+		nodeOfferingsMap := nodeOfferings.(map[string]interface{})
+		nodeOfferingsFormatted := make(map[string]string)
+		for nodeType, offeringName := range nodeOfferingsMap {
+			// Retrieve the offering ID
+			offeringID, e := retrieveID(cs, "service_offering", offeringName.(string))
+			if e != nil {
+				return e.Error()
+			}
+			nodeOfferingsFormatted[nodeType] = offeringID
+		}
+		p.SetNodeofferings(nodeOfferingsFormatted)
+	}
+
+	if nodeTemplates, ok := d.GetOk("node_templates"); ok {
+		nodeTemplatesMap := nodeTemplates.(map[string]interface{})
+		nodeTemplatesFormatted := make(map[string]string)
+		for nodeType, templateName := range nodeTemplatesMap {
+			zoneID, err := retrieveID(cs, "zone", d.Get("zone").(string))
+			if err != nil {
+				return err.Error()
+			}
+			templateID, e := retrieveTemplateID(cs, zoneID, templateName.(string))
+			if e != nil {
+				return e.Error()
+			}
+			nodeTemplatesFormatted[nodeType] = templateID
+		}
+		p.SetNodetemplates(nodeTemplatesFormatted)
+	}
+
+	if cniConfigDetails, ok := d.GetOk("cni_config_details"); ok {
+		cniConfigDetailsMap := cniConfigDetails.(map[string]interface{})
+		cniConfigDetailsFormatted := make(map[string]string)
+		for key, value := range cniConfigDetailsMap {
+			cniConfigDetailsFormatted[key] = value.(string)
+		}
+		p.SetCniconfigdetails(cniConfigDetailsFormatted)
+	}
+
 	log.Printf("[DEBUG] Creating Kubernetes Cluster %s", name)
 	r, err := cs.Kubernetes.CreateKubernetesCluster(p)
 	if err != nil {
+		cluster, _, errg := cs.Kubernetes.GetKubernetesClusterByName(
+			name,
+			cloudstack.WithProject(d.Get("project").(string)),
+		)
+		if errg == nil {
+			d.SetId(cluster.Id)
+		}
 		return err
 	}
 
@@ -223,12 +393,23 @@ func resourceCloudStackKubernetesClusterRead(d *schema.ResourceData, meta interf
 	d.Set("control_nodes_size", cluster.Controlnodes)
 	d.Set("size", cluster.Size)
 	d.Set("autoscaling_enabled", cluster.Autoscalingenabled)
-	d.Set("min_size", cluster.Minsize)
-	d.Set("max_size", cluster.Maxsize)
+	if cluster.Autoscalingenabled {
+		d.Set("min_size", cluster.Minsize)
+		d.Set("max_size", cluster.Maxsize)
+	}
 	d.Set("keypair", cluster.Keypair)
 	d.Set("network_id", cluster.Networkid)
 	d.Set("ip_address", cluster.Ipaddress)
 	d.Set("state", cluster.State)
+	if _, ok := d.GetOk("account"); ok {
+		d.Set("account", cluster.Account)
+	}
+	if _, ok := d.GetOk("domain_id"); ok {
+		d.Set("domain_id", cluster.Domainid)
+	}
+
+	d.Set("etcd_nodes_size", cluster.Etcdnodes)
+	d.Set("cni_configuration_id", cluster.Cniconfigurationid)
 
 	setValueOrID(d, "kubernetes_version", cluster.Kubernetesversionname, cluster.Kubernetesversionid)
 	setValueOrID(d, "service_offering", cluster.Serviceofferingname, cluster.Serviceofferingid)
@@ -250,9 +431,8 @@ func autoscaleKubernetesCluster(d *schema.ResourceData, meta interface{}) error 
 
 func resourceCloudStackKubernetesClusterUpdate(d *schema.ResourceData, meta interface{}) error {
 	cs := meta.(*cloudstack.CloudStackClient)
-	d.Partial(true)
 
-	if d.HasChange("service_offering") || d.HasChange("size") {
+	if d.HasChange("service_offering") || d.HasChange("size") || d.HasChange("node_offerings") {
 		p := cs.Kubernetes.NewScaleKubernetesClusterParams(d.Id())
 		serviceOfferingID, e := retrieveID(cs, "service_offering", d.Get("service_offering").(string))
 		if e != nil {
@@ -260,13 +440,27 @@ func resourceCloudStackKubernetesClusterUpdate(d *schema.ResourceData, meta inte
 		}
 		p.SetServiceofferingid(serviceOfferingID)
 		p.SetSize(int64(d.Get("size").(int)))
+
+		// Handle node offerings if they changed
+		if nodeOfferings, ok := d.GetOk("node_offerings"); ok {
+			nodeOfferingsMap := nodeOfferings.(map[string]interface{})
+			nodeOfferingsFormatted := make(map[string]string)
+			for nodeType, offeringName := range nodeOfferingsMap {
+				// Retrieve the offering ID
+				offeringID, e := retrieveID(cs, "service_offering", offeringName.(string))
+				if e != nil {
+					return e.Error()
+				}
+				nodeOfferingsFormatted[nodeType] = offeringID
+			}
+			p.SetNodeofferings(nodeOfferingsFormatted)
+		}
+
 		_, err := cs.Kubernetes.ScaleKubernetesCluster(p)
 		if err != nil {
 			return fmt.Errorf(
 				"Error Scaling Kubernetes Cluster %s: %s", d.Id(), err)
 		}
-		d.SetPartial("service_offering")
-		d.SetPartial("size")
 	}
 
 	if d.HasChange("autoscaling_enabled") || d.HasChange("min_size") || d.HasChange("max_size") {
@@ -274,9 +468,6 @@ func resourceCloudStackKubernetesClusterUpdate(d *schema.ResourceData, meta inte
 		if err != nil {
 			return err
 		}
-		d.SetPartial("autoscaling_enabled")
-		d.SetPartial("min_size")
-		d.SetPartial("max_size")
 	}
 
 	if d.HasChange("kubernetes_version") {
@@ -290,7 +481,6 @@ func resourceCloudStackKubernetesClusterUpdate(d *schema.ResourceData, meta inte
 			return fmt.Errorf(
 				"Error Upgrading Kubernetes Cluster %s: %s", d.Id(), err)
 		}
-		d.SetPartial("kubernetes_version")
 	}
 
 	if d.HasChange("state") {
@@ -313,10 +503,8 @@ func resourceCloudStackKubernetesClusterUpdate(d *schema.ResourceData, meta inte
 		default:
 			return fmt.Errorf("State must either be 'Running' or 'Stopped'")
 		}
-		d.SetPartial("state")
 	}
 
-	d.Partial(false)
 	return resourceCloudStackKubernetesClusterRead(d, meta)
 }
 

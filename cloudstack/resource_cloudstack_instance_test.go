@@ -21,11 +21,12 @@ package cloudstack
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/apache/cloudstack-go/v2/cloudstack"
-	"github.com/hashicorp/terraform/helper/resource"
-	"github.com/hashicorp/terraform/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 func TestAccCloudStackInstance_basic(t *testing.T) {
@@ -150,6 +151,68 @@ func TestAccCloudStackInstance_keyPair(t *testing.T) {
 	})
 }
 
+func TestAccCloudStackInstance_keyPairs(t *testing.T) {
+	var instance cloudstack.VirtualMachine
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		Providers:    testAccProviders,
+		CheckDestroy: testAccCheckCloudStackInstanceDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCloudStackInstance_keyPairs,
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckCloudStackInstanceExists("cloudstack_instance.foobar", &instance),
+					resource.TestCheckResourceAttr("cloudstack_instance.foobar", "keypairs.#", "2"), // Expecting 2 key pairs
+					resource.TestCheckResourceAttr("cloudstack_instance.foobar", "keypairs.0", "terraform-test-keypair-foo"),
+					resource.TestCheckResourceAttr("cloudstack_instance.foobar", "keypairs.1", "terraform-test-keypair-bar"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccCloudStackInstance_keyPair_update(t *testing.T) {
+	var instance cloudstack.VirtualMachine
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		Providers:    testAccProviders,
+		CheckDestroy: testAccCheckCloudStackInstanceDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCloudStackInstance_keyPair,
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckCloudStackInstanceExists(
+						"cloudstack_instance.foobar", &instance),
+					resource.TestCheckResourceAttr(
+						"cloudstack_instance.foobar", "keypair", "terraform-test-keypair"),
+				),
+			},
+
+			{
+				Config: testAccCloudStackInstance_keyPairs,
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckCloudStackInstanceExists("cloudstack_instance.foobar", &instance),
+					resource.TestCheckResourceAttr("cloudstack_instance.foobar", "keypairs.#", "2"), // Expecting 2 key pairs
+					resource.TestCheckResourceAttr("cloudstack_instance.foobar", "keypairs.0", "terraform-test-keypair-foo"),
+					resource.TestCheckResourceAttr("cloudstack_instance.foobar", "keypairs.1", "terraform-test-keypair-bar"),
+				),
+			},
+
+			{
+				Config: testAccCloudStackInstance_keyPair,
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckCloudStackInstanceExists(
+						"cloudstack_instance.foobar", &instance),
+					resource.TestCheckResourceAttr(
+						"cloudstack_instance.foobar", "keypair", "terraform-test-keypair"),
+				),
+			},
+		},
+	})
+}
+
 func TestAccCloudStackInstance_project(t *testing.T) {
 	var instance cloudstack.VirtualMachine
 
@@ -171,6 +234,29 @@ func TestAccCloudStackInstance_project(t *testing.T) {
 	})
 }
 
+func TestAccCloudStackInstance_networkProjectInheritance(t *testing.T) {
+	var instance cloudstack.VirtualMachine
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		Providers:    testAccProviders,
+		CheckDestroy: testAccCheckCloudStackInstanceDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCloudStackInstance_networkProjectInheritance,
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckCloudStackInstanceExists(
+						"cloudstack_instance.foobar", &instance),
+					// Verify the project was inherited from the network
+					resource.TestCheckResourceAttr(
+						"cloudstack_instance.foobar", "project", "terraform"),
+					testAccCheckCloudStackInstanceProjectInherited(&instance),
+				),
+			},
+		},
+	})
+}
+
 func TestAccCloudStackInstance_import(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		PreCheck:     func() { testAccPreCheck(t) },
@@ -185,7 +271,7 @@ func TestAccCloudStackInstance_import(t *testing.T) {
 				ResourceName:            "cloudstack_instance.foobar",
 				ImportState:             true,
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"expunge", "user_data"},
+				ImportStateVerifyIgnore: []string{"expunge", "user_data", "uefi"},
 			},
 		},
 	})
@@ -206,7 +292,66 @@ func TestAccCloudStackInstance_importProject(t *testing.T) {
 				ImportState:             true,
 				ImportStateIdPrefix:     "terraform/",
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"expunge", "user_data"},
+				ImportStateVerifyIgnore: []string{"expunge", "user_data", "uefi"},
+			},
+		},
+	})
+}
+
+func TestAccCloudStackInstance_userData(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		Providers:    testAccProviders,
+		CheckDestroy: testAccCheckCloudStackInstanceDestroy,
+		ExternalProviders: map[string]resource.ExternalProvider{
+			"random": {
+				VersionConstraint: ">= 3.6.0",
+				Source:            "hashicorp/random",
+			},
+		},
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccCloudStackInstance_userData,
+				ExpectError: regexp.MustCompile("User data has exceeded configurable max length"),
+			},
+		},
+	})
+}
+
+func TestAccCloudStackInstance_deleteProtection(t *testing.T) {
+	var instance cloudstack.VirtualMachine
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		Providers:    testAccProviders,
+		CheckDestroy: testAccCheckCloudStackInstanceDestroy,
+		Steps: []resource.TestStep{
+			{
+				// create vm with delete protection enabled
+				Config: fmt.Sprintf(testAccCloudStackInstance_deleteProtection, true),
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckCloudStackInstanceExists("cloudstack_instance.foobar", &instance),
+					resource.TestCheckResourceAttr("cloudstack_instance.foobar", "delete_protection", "true"),
+				),
+			},
+			{
+				// attempt to destroy vm. expected to fail due to delete protection is enabled
+				Config:      fmt.Sprintf(testAccCloudStackInstance_deleteProtection, true),
+				Destroy:     true,
+				ExpectError: regexp.MustCompile(".*has delete protection enabled and cannot be deleted\\."),
+			},
+			{
+				// disable delete protection
+				Config: fmt.Sprintf(testAccCloudStackInstance_deleteProtection, false),
+				Check: resource.ComposeTestCheckFunc(
+					testAccCheckCloudStackInstanceExists("cloudstack_instance.foobar", &instance),
+					resource.TestCheckResourceAttr("cloudstack_instance.foobar", "delete_protection", "false"),
+				),
+			},
+			{
+				// destroy vm. expected to pass due to delete protection is disabled
+				Config:  fmt.Sprintf(testAccCloudStackInstance_deleteProtection, false),
+				Destroy: true,
 			},
 		},
 	})
@@ -284,6 +429,41 @@ func testAccCheckCloudStackInstanceRenamedAndResized(
 			return fmt.Errorf("Bad service offering: %s", instance.Serviceofferingname)
 		}
 
+		// The service offering name alone does not prove the resize took effect;
+		// it reflects the offering the VM switched to. Assert the resources the
+		// simulator's Medium Instance actually grants (1 vCPU / 1000 MHz / 1024 MB)
+		// so a switch that leaves the VM on Small's 500 MHz / 512 MB fails here.
+		if instance.Cpunumber != 1 {
+			return fmt.Errorf("Bad CPU number after resize: got %d, want 1", instance.Cpunumber)
+		}
+
+		// A VM that stayed on Small Instance reports 500 MHz / 512 MB.
+		// >= is used rather than == so a future simulator bump to a larger
+		// Medium Instance does not break the test while a no-op resize still fails.
+		if instance.Cpuspeed < 1000 {
+			return fmt.Errorf(
+				"VM was not resized: CPU speed is %d MHz, want at least 1000 (Small Instance is 500)",
+				instance.Cpuspeed)
+		}
+
+		if instance.Memory < 1024 {
+			return fmt.Errorf(
+				"VM was not resized: memory is %d MB, want at least 1024 (Small Instance is 512)",
+				instance.Memory)
+		}
+
+		return nil
+	}
+}
+
+func testAccCheckCloudStackInstanceProjectInherited(
+	instance *cloudstack.VirtualMachine) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+
+		if instance.Project != "terraform" {
+			return fmt.Errorf("Expected project to be 'terraform' (inherited from network), got: %s", instance.Project)
+		}
+
 		return nil
 	}
 }
@@ -312,6 +492,7 @@ func testAccCheckCloudStackInstanceDestroy(s *terraform.State) error {
 const testAccCloudStackInstance_basic = `
 resource "cloudstack_network" "foo" {
   name = "terraform-network"
+  display_text = "terraform-network"
   cidr = "10.1.1.0/24"
   network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
   zone = "Sandbox-simulator"
@@ -321,7 +502,7 @@ resource "cloudstack_instance" "foobar" {
   name = "terraform-test"
   display_name = "terraform-test"
   service_offering= "Small Instance"
-  network_id = "${cloudstack_network.foo.id}"
+  network_id = cloudstack_network.foo.id
   template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
   zone = "Sandbox-simulator"
   user_data = "foobar\nfoo\nbar"
@@ -334,6 +515,7 @@ resource "cloudstack_instance" "foobar" {
 const testAccCloudStackInstance_stopped = `
 resource "cloudstack_network" "foo" {
   name = "terraform-network"
+  display_text = "terraform-network"
   cidr = "10.1.1.0/24"
   network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
   zone = "Sandbox-simulator"
@@ -343,7 +525,7 @@ resource "cloudstack_instance" "foobar" {
   name = "terraform-test"
   display_name = "terraform-test"
   service_offering= "Small Instance"
-  network_id = "${cloudstack_network.foo.id}"
+  network_id = cloudstack_network.foo.id
   template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
   zone = "Sandbox-simulator"
   start_vm = false
@@ -353,6 +535,7 @@ resource "cloudstack_instance" "foobar" {
 const testAccCloudStackInstance_renameAndResize = `
 resource "cloudstack_network" "foo" {
   name = "terraform-network"
+  display_text = "terraform-network"
   cidr = "10.1.1.0/24"
   network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
   zone = "Sandbox-simulator"
@@ -362,7 +545,7 @@ resource "cloudstack_instance" "foobar" {
   name = "terraform-updated"
   display_name = "terraform-updated"
   service_offering= "Medium Instance"
-  network_id = "${cloudstack_network.foo.id}"
+  network_id = cloudstack_network.foo.id
   template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
   zone = "Sandbox-simulator"
   user_data = "foobar\nfoo\nbar"
@@ -372,6 +555,7 @@ resource "cloudstack_instance" "foobar" {
 const testAccCloudStackInstance_fixedIP = `
 resource "cloudstack_network" "foo" {
   name = "terraform-network"
+  display_text = "terraform-network"
   cidr = "10.1.1.0/24"
   network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
   zone = "Sandbox-simulator"
@@ -381,7 +565,7 @@ resource "cloudstack_instance" "foobar" {
   name = "terraform-test"
   display_name = "terraform-test"
   service_offering= "Small Instance"
-  network_id = "${cloudstack_network.foo.id}"
+  network_id = cloudstack_network.foo.id
   ip_address = "10.1.1.123"
   template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
   zone = "Sandbox-simulator"
@@ -391,6 +575,7 @@ resource "cloudstack_instance" "foobar" {
 const testAccCloudStackInstance_keyPair = `
 resource "cloudstack_network" "foo" {
   name = "terraform-network"
+  display_text = "terraform-network"
   cidr = "10.1.1.0/24"
   network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
   zone = "Sandbox-simulator"
@@ -404,16 +589,44 @@ resource "cloudstack_instance" "foobar" {
   name = "terraform-test"
   display_name = "terraform-test"
   service_offering= "Small Instance"
+  network_id = cloudstack_network.foo.id
+  template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
+  zone = "Sandbox-simulator"
+  keypair = cloudstack_ssh_keypair.foo.name
+  expunge = true
+}`
+
+const testAccCloudStackInstance_keyPairs = `
+resource "cloudstack_network" "foo" {
+  name = "terraform-network"
+  cidr = "10.1.1.0/24"
+  network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
+  zone = "Sandbox-simulator"
+}
+
+resource "cloudstack_ssh_keypair" "foo" {
+  name = "terraform-test-keypair-foo"
+}
+
+resource "cloudstack_ssh_keypair" "bar" {
+  name = "terraform-test-keypair-bar"
+}
+
+resource "cloudstack_instance" "foobar" {
+  name = "terraform-test"
+  display_name = "terraform-test"
+  service_offering= "Small Instance"
   network_id = "${cloudstack_network.foo.id}"
   template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
   zone = "Sandbox-simulator"
-	keypair = "${cloudstack_ssh_keypair.foo.name}"
+  keypairs = ["${cloudstack_ssh_keypair.foo.name}", "${cloudstack_ssh_keypair.bar.name}"]
   expunge = true
 }`
 
 const testAccCloudStackInstance_project = `
 resource "cloudstack_network" "foo" {
   name = "terraform-network"
+  display_text = "terraform-network"
   cidr = "10.1.1.0/24"
   network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
   project = "terraform"
@@ -424,9 +637,116 @@ resource "cloudstack_instance" "foobar" {
   name = "terraform-test"
   display_name = "terraform-test"
   service_offering= "Small Instance"
-  network_id = "${cloudstack_network.foo.id}"
+  network_id = cloudstack_network.foo.id
   template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
   project = "terraform"
-  zone = "${cloudstack_network.foo.zone}"
+  zone = cloudstack_network.foo.zone
   expunge = true
 }`
+
+const testAccCloudStackInstance_userData = `
+resource "random_bytes" "string" {
+  length = 32768
+}
+
+resource "cloudstack_network" "foo" {
+  name = "terraform-network"
+  display_text = "terraform-network"
+  cidr = "10.1.1.0/24"
+  network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
+  zone = "Sandbox-simulator"
+}
+
+resource "cloudstack_instance" "foobar" {
+  name = "terraform-test"
+  display_name = "terraform-test"
+  service_offering= "Small Instance"
+  network_id = cloudstack_network.foo.id
+  template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
+  zone = cloudstack_network.foo.zone
+  expunge = true
+  user_data = <<-EOFTF
+#!/bin/bash
+
+echo <<EOF
+${random_bytes.string.base64}
+EOF
+EOFTF
+}`
+
+const testAccCloudStackInstance_deleteProtection = `
+resource "cloudstack_network" "foo" {
+  name = "terraform-network"
+  display_text = "terraform-network"
+  cidr = "10.1.1.0/24"
+  network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
+  zone = "Sandbox-simulator"
+}
+
+resource "cloudstack_instance" "foobar" {
+  name = "terraform-test"
+  display_name = "terraform-test"
+  service_offering= "Small Instance"
+  network_id = cloudstack_network.foo.id
+  template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
+  zone = "Sandbox-simulator"
+  user_data = "foobar\nfoo\nbar"
+  expunge = true
+  delete_protection = %t
+  tags = {
+    terraform-tag = "true"
+  }
+}`
+
+const testAccCloudStackInstance_networkProjectInheritance = `
+resource "cloudstack_network" "foo" {
+  name = "terraform-network"
+  display_text = "terraform-network"
+  cidr = "10.1.1.0/24"
+  network_offering = "DefaultIsolatedNetworkOfferingWithSourceNatService"
+  project = "terraform"
+  zone = "Sandbox-simulator"
+}
+
+resource "cloudstack_instance" "foobar" {
+  name = "terraform-test"
+  display_name = "terraform-test"
+  service_offering= "Small Instance"
+  network_id = cloudstack_network.foo.id
+  template = "CentOS 5.6 (64-bit) no GUI (Simulator)"
+  zone = cloudstack_network.foo.zone
+  expunge = true
+  # Note: project is NOT specified here - it should be inherited from the network
+}`
+
+// TestAccCloudStackInstanceRenamedAndResizedCheckRejectsUnscaled proves the
+// renameAndResize assertion distinguishes a resized VM from one that kept its
+// old service offering's resources. The service offering name changes even when
+// the resize is a no-op, so the resource values are what carry the signal.
+// This needs no CloudStack backend.
+func TestAccCloudStackInstanceRenamedAndResizedCheckRejectsUnscaled(t *testing.T) {
+	resized := &cloudstack.VirtualMachine{
+		Name:                "terraform-updated",
+		Displayname:         "terraform-updated",
+		Serviceofferingname: "Medium Instance",
+		Cpunumber:           1,
+		Cpuspeed:            1000,
+		Memory:              1024,
+	}
+	if err := testAccCheckCloudStackInstanceRenamedAndResized(resized)(nil); err != nil {
+		t.Fatalf("resized VM should pass the check, got: %v", err)
+	}
+
+	// The VM switched offering name but kept Small Instance's 1 vCPU / 500 MHz / 512 MB.
+	unscaled := &cloudstack.VirtualMachine{
+		Name:                "terraform-updated",
+		Displayname:         "terraform-updated",
+		Serviceofferingname: "Medium Instance",
+		Cpunumber:           1,
+		Cpuspeed:            500,
+		Memory:              512,
+	}
+	if err := testAccCheckCloudStackInstanceRenamedAndResized(unscaled)(nil); err == nil {
+		t.Fatal("unscaled VM unexpectedly passed the check: the assertion does not detect a no-op resize")
+	}
+}

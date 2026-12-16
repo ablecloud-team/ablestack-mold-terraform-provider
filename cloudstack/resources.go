@@ -20,6 +20,7 @@
 package cloudstack
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"regexp"
@@ -27,7 +28,8 @@ import (
 	"time"
 
 	"github.com/apache/cloudstack-go/v2/cloudstack"
-	"github.com/hashicorp/terraform/helper/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 // Define a regexp for parsing the port
@@ -70,6 +72,8 @@ func retrieveID(cs *cloudstack.CloudStackClient, name string, value string, opts
 	switch name {
 	case "disk_offering":
 		id, _, err = cs.DiskOffering.GetDiskOfferingID(value)
+	case "domain":
+		id, _, err = cs.Domain.GetDomainID(value)
 	case "kubernetes_version":
 		id, _, err = cs.Kubernetes.GetKubernetesSupportedVersionID(value)
 	case "network_offering":
@@ -124,6 +128,31 @@ func retrieveTemplateID(cs *cloudstack.CloudStackClient, zoneid, value string) (
 	return id, nil
 }
 
+func retrieveServiceOfferingID(cs *cloudstack.CloudStackClient, zoneid, value string) (id string, e *retrieveError) {
+	// If the supplied value isn't a ID, try to retrieve the ID ourselves
+	if cloudstack.IsID(value) {
+		return value, nil
+	}
+
+	log.Printf("[DEBUG] Retrieving ID of service offering: %s in zone: %s", value, zoneid)
+
+	// List service offerings filtered by zone and name to handle zone-specific offerings
+	p := cs.ServiceOffering.NewListServiceOfferingsParams()
+	p.SetName(value)
+	p.SetZoneid(zoneid)
+	l, err := cs.ServiceOffering.ListServiceOfferings(p)
+	if err != nil {
+		return "", &retrieveError{name: "service_offering", value: value, err: err}
+	}
+
+	if l.Count != 1 {
+		err := fmt.Errorf("Found %d service offering(s) with name %s in zone %s", l.Count, value, zoneid)
+		return "", &retrieveError{name: "service_offering", value: value, err: err}
+	}
+
+	return l.ServiceOfferings[0].Id, nil
+}
+
 // RetryFunc is the function retried n times
 type RetryFunc func() (interface{}, error)
 
@@ -169,4 +198,25 @@ func importStatePassthrough(d *schema.ResourceData, meta interface{}) ([]*schema
 	d.SetId(s[len(s)-1])
 
 	return []*schema.ResourceData{d}, nil
+}
+
+type ResourceWithConfigure struct {
+	client *cloudstack.CloudStackClient
+}
+
+func (r *ResourceWithConfigure) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	if req.ProviderData == nil {
+		return
+	}
+
+	client, ok := req.ProviderData.(*cloudstack.CloudStackClient)
+
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected Resource Configure Type",
+			fmt.Sprintf("Expected *cloudstack.CloudStackClient, got %T", req.ProviderData),
+		)
+	}
+
+	r.client = client
 }

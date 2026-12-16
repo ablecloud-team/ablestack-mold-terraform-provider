@@ -25,7 +25,7 @@ import (
 	"strings"
 
 	"github.com/apache/cloudstack-go/v2/cloudstack"
-	"github.com/hashicorp/terraform/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 func resourceCloudStackIPAddress() *schema.Resource {
@@ -33,6 +33,9 @@ func resourceCloudStackIPAddress() *schema.Resource {
 		Create: resourceCloudStackIPAddressCreate,
 		Read:   resourceCloudStackIPAddressRead,
 		Delete: resourceCloudStackIPAddressDelete,
+		Importer: &schema.ResourceImporter{
+			State: resourceCloudStackIPAddressImport,
+		},
 
 		Schema: map[string]*schema.Schema{
 			"is_portable": {
@@ -69,7 +72,9 @@ func resourceCloudStackIPAddress() *schema.Resource {
 
 			"ip_address": {
 				Type:     schema.TypeString,
+				Optional: true,
 				Computed: true,
+				ForceNew: true,
 			},
 
 			"is_source_nat": {
@@ -99,11 +104,36 @@ func resourceCloudStackIPAddressCreate(d *schema.ResourceData, meta interface{})
 	if networkid, ok := d.GetOk("network_id"); ok {
 		// Set the networkid
 		p.SetNetworkid(networkid.(string))
+		if vpcid, ok := d.GetOk("vpc_id"); ok && vpcid.(string) != "" {
+			return fmt.Errorf("set only network_id or vpc_id")
+		}
+
+		// If no project is explicitly set, try to inherit it from the network
+		if _, ok := d.GetOk("project"); !ok {
+			// Get the network to retrieve its project
+			// Use projectid=-1 to search across all projects
+			network, count, err := cs.Network.GetNetworkByID(networkid.(string), cloudstack.WithProject("-1"))
+			if err == nil && count > 0 && network.Projectid != "" {
+				log.Printf("[DEBUG] Inheriting project %s from network %s", network.Projectid, networkid.(string))
+				p.SetProjectid(network.Projectid)
+			}
+		}
 	}
 
 	if vpcid, ok := d.GetOk("vpc_id"); ok {
 		// Set the vpcid
 		p.SetVpcid(vpcid.(string))
+
+		// If no project is explicitly set, try to inherit it from the VPC
+		if _, ok := d.GetOk("project"); !ok {
+			// Get the VPC to retrieve its project
+			// Use projectid=-1 to search across all projects
+			vpc, count, err := cs.VPC.GetVPCByID(vpcid.(string), cloudstack.WithProject("-1"))
+			if err == nil && count > 0 && vpc.Projectid != "" {
+				log.Printf("[DEBUG] Inheriting project %s from VPC %s", vpc.Projectid, vpcid.(string))
+				p.SetProjectid(vpc.Projectid)
+			}
+		}
 	}
 
 	if zone, ok := d.GetOk("zone"); ok {
@@ -118,8 +148,13 @@ func resourceCloudStackIPAddressCreate(d *schema.ResourceData, meta interface{})
 	}
 
 	// If there is a project supplied, we retrieve and set the project id
+	// This will override the inherited project from VPC or network if explicitly set
 	if err := setProjectid(p, cs, d); err != nil {
 		return err
+	}
+
+	if ipaddress, ok := d.GetOk("ip_address"); ok {
+		p.SetIpaddress(ipaddress.(string))
 	}
 
 	// Associate a new IP address
@@ -139,14 +174,61 @@ func resourceCloudStackIPAddressCreate(d *schema.ResourceData, meta interface{})
 	return resourceCloudStackIPAddressRead(d, meta)
 }
 
+func resourceCloudStackIPAddressImport(d *schema.ResourceData, meta interface{}) ([]*schema.ResourceData, error) {
+	cs := meta.(*cloudstack.CloudStackClient)
+
+	// Try to split the ID to extract the optional project name.
+	s := strings.SplitN(d.Id(), "/", 2)
+	if len(s) == 2 {
+		d.Set("project", s[0])
+	}
+
+	ipAddressID := s[len(s)-1]
+	d.SetId(ipAddressID)
+
+	ip, count, err := cs.Address.GetPublicIpAddressByID(
+		ipAddressID,
+		cloudstack.WithProject(d.Get("project").(string)),
+	)
+	if err != nil {
+		if count == 0 {
+			return nil, fmt.Errorf("IP address with ID %s does not exist", ipAddressID)
+		}
+		return nil, err
+	}
+
+	// Seed whichever of network_id/vpc_id actually applies before Read runs:
+	// Read only refreshes these when already present in state, so import
+	// needs to set the right one here first.
+	if ip.Vpcid != "" {
+		d.Set("vpc_id", ip.Vpcid)
+	} else if ip.Associatednetworkid != "" {
+		d.Set("network_id", ip.Associatednetworkid)
+	}
+
+	return []*schema.ResourceData{d}, nil
+}
+
 func resourceCloudStackIPAddressRead(d *schema.ResourceData, meta interface{}) error {
 	cs := meta.(*cloudstack.CloudStackClient)
 
 	// Get the IP address details
+	// First try with the project from state (if any)
+	project := d.Get("project").(string)
 	ip, count, err := cs.Address.GetPublicIpAddressByID(
 		d.Id(),
-		cloudstack.WithProject(d.Get("project").(string)),
+		cloudstack.WithProject(project),
 	)
+
+	// If not found and no explicit project was set, try with projectid=-1
+	// This handles the case where the project was inherited from the VPC or network
+	if count == 0 && project == "" {
+		ip, count, err = cs.Address.GetPublicIpAddressByID(
+			d.Id(),
+			cloudstack.WithProject("-1"),
+		)
+	}
+
 	if err != nil {
 		if count == 0 {
 			log.Printf(
@@ -164,6 +246,12 @@ func resourceCloudStackIPAddressRead(d *schema.ResourceData, meta interface{}) e
 	// Updated the IP address
 	d.Set("ip_address", ip.Ipaddress)
 
+	// Only refresh network_id/vpc_id if already present in state: a plain
+	// zone-scoped IP (neither set) can still come back from the API with an
+	// associated network under the hood, and syncing that into an Optional,
+	// non-Computed, ForceNew field would create a permanent diff. The
+	// importer is responsible for seeding whichever one applies before this
+	// Read runs.
 	if _, ok := d.GetOk("network_id"); ok {
 		d.Set("network_id", ip.Associatednetworkid)
 	}
@@ -188,23 +276,27 @@ func resourceCloudStackIPAddressRead(d *schema.ResourceData, meta interface{}) e
 }
 
 func resourceCloudStackIPAddressDelete(d *schema.ResourceData, meta interface{}) error {
-	if !d.Get("is_source_nat").(bool) {
-		cs := meta.(*cloudstack.CloudStackClient)
+	cs := meta.(*cloudstack.CloudStackClient)
 
-		// Create a new parameter struct
-		p := cs.Address.NewDisassociateIpAddressParams(d.Id())
+	// Create a new parameter struct
+	p := cs.Address.NewDisassociateIpAddressParams(d.Id())
 
-		// Disassociate the IP address
-		if _, err := cs.Address.DisassociateIpAddress(p); err != nil {
-			// This is a very poor way to be told the ID does no longer exist :(
-			if strings.Contains(err.Error(), fmt.Sprintf(
-				"Invalid parameter id value=%s due to incorrect long value format, "+
-					"or entity does not exist", d.Id())) {
-				return nil
-			}
-
-			return fmt.Errorf("Error disassociating IP address %s: %s", d.Id(), err)
+	// Disassociate the IP address
+	if _, err := cs.Address.DisassociateIpAddress(p); err != nil {
+		// This is a very poor way to be told the ID does no longer exist :(
+		if strings.Contains(err.Error(), fmt.Sprintf(
+			"Invalid parameter id value=%s due to incorrect long value format, "+
+				"or entity does not exist", d.Id())) {
+			return nil
 		}
+
+		// A source NAT IP can't be disassociated while its network/VPC still exists;
+		// deleting that network/VPC releases it instead, so treat this as a no-op.
+		if strings.Contains(err.Error(), "used for source nat purposes and can not be disassociated") {
+			return nil
+		}
+
+		return fmt.Errorf("Error disassociating IP address %s: %s", d.Id(), err)
 	}
 
 	return nil
