@@ -18,8 +18,8 @@
 name: Acceptance Test
 
 on:
-  pull_request:
-  push:
+  # The upstream simulator must support Mold HMAC-SHA256 authentication.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-acceptance
